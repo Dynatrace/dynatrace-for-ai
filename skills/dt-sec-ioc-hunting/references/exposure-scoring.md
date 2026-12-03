@@ -19,7 +19,7 @@ structured exposure report.
 | Evidence present | Score range |
 |---|---|
 | No matches in any source (clean zero) | 0 |
-| Vulnerability match only (CVE found, no log/span/detection evidence) | 20-79 |
+| Vulnerability match only (CVE found in Dynatrace RVA or in a third-party scanner, no log/span/detection evidence) | 20-79 |
 | Any log, span, or detection match | >= 80 |
 | Multiple evidence types (for example log+detection, span+vuln) | >= 90 |
 
@@ -38,7 +38,7 @@ top of band.
 
 Incomplete legs rule:
 A **mandatory leg** is a leg that `SKILL.md` Mandatory Hunt Procedure requires for the retained IoC
-types (logs, spans, and detections for IP/Domain/URL; the vulnerability step for CVEs; the detections
+types (logs, spans, and detections for IP/Domain/URL; the vulnerability step for CVEs (both the RVA and the external scanner rollup); the detections
 technique lookup for MITRE TTPs; logs for emails and hashes); "leg" below always means a mandatory leg.
 A leg with `FETCH_EXEC_TIME_LIMIT` is INCONCLUSIVE, not a clean zero.
 A score of 0 requires every mandatory leg to complete without warnings (clean-zero rule). A hunt the user
@@ -76,7 +76,7 @@ Output pure Markdown (no fenced markdown wrapper).
 
 1. Section 1 - Threat Summary and Score
 2. Section 2 - Evidence Summary by Category
-3. Section 3 - Vulnerability Details (if CVE matches)
+3. Section 3 - Vulnerability Details (if CVE matches): one block per source, Dynatrace RVA and each third-party provider, counts never merged
 4. Section 4 - Matched IP/URL/Domain Details (if detections/logs/spans match)
 5. Section 5 - Matched IoCs (Table A), the one coverage line, and the legs line (per-leg result, windows, optional executed-queries note)
 6. Section 6 - Affected and Related Entities (render each as `name (ID)`; list every entity the rollups returned)
@@ -115,6 +115,12 @@ Legs: <leg> <window> - <matches | zero | INCONCLUSIVE | not run: user-restricted
 Executed queries: <one-line note, only when the user asked for the queries or the answer cites them>
 ```
 
+Each leg's status here is the one status set under `SKILL.md` Mandatory Hunt Procedure rules ("One status
+per leg"). A leg is `matches` only when Table A lists an IoC with that source; a leg that completed with no
+Table A row is `zero`. An INCONCLUSIVE leg and a leg the user excluded also have no Table A row, and keep
+their own status: they are never relabelled `zero`. Any JSON or structured rendering of the hunt copies these statuses, so it can never mark a
+leg matched while this section or the summary says nothing matched.
+
 The legs line is the single home for which legs returned zero, the windows searched (including an
 automatic widening such as detections 2h then 24h), INCONCLUSIVE legs, and legs the user excluded.
 Section 5 always exists, so none of this depends on Section 8 being present. The executed-queries
@@ -136,7 +142,8 @@ likewise only counted.
 ### Section 6 entity rendering
 
 Render every affected entity as `name (ID)`, for example `easytravel-backend (PROCESS_GROUP-0123456789ABCDEF)`,
-using `affected_entity.name` and `affected_entity.id` (CVE leg) or the entity name and id columns
+using `affected_entity.name` and `affected_entity.id` (CVE leg, RVA) or `object.name` and `object.id` with `object.type`
+(CVE leg, third-party scanner) or the entity name and id columns
 of the detection/log/span rollups. List **every entity the rollups returned**, not a sample: use a
 compact table of one row per entity and never write "the rest summarised". Fall back to the bare ID
 only when no name was returned.

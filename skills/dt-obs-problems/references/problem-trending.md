@@ -2,6 +2,19 @@
 
 Analyze problem patterns over time to identify trends, detect recurring issues, and understand frequency changes.
 
+## Contents
+
+- [Key Concepts](#key-concepts)
+- [Active Problems Over Time](#active-problems-over-time)
+- [Problem Creation Rate](#problem-creation-rate)
+- [Category Trends](#category-trends)
+- [Service-Specific Trending](#service-specific-trending)
+- [Peak Problem Hours](#peak-problem-hours)
+- [Problem Duration Trending](#problem-duration-trending)
+- [Recurring Problem Detection](#recurring-problem-detection)
+- [Impact Trending](#impact-trending)
+- [Best Practices](#best-practices)
+
 ## Key Concepts
 
 **`makeTimeseries`** vs **`bin()`**:
@@ -55,7 +68,8 @@ Monitor problem frequency for a service:
 ```dql
 fetch dt.davis.problems, from:now() - 24h
 | filter not(dt.davis.is_duplicate)
-| filter in(dt.smartscape.service, toSmartscapeId("SERVICE-00E66996F1555897"))
+| filter iAny(smartscape.affected_entities[][id] == toSmartscapeId("SERVICE-00E66996F1555897"))
+    or iAny(affected_entity_ids[] == "SERVICE-00E66996F1555897")
 | summarize by:{start_day = bin(event.start, 24h)}, {
     total_problems = count(),
     active = countIf(event.status == "ACTIVE"),

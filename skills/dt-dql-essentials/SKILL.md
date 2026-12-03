@@ -81,7 +81,7 @@ ______________________________________________________________________
 | `my_field` after `lookup` or `join` | `lookup.my_field` / `right.my_field` | `lookup` prefixes added fields with `lookup.` by default (configurable via `prefix:`). `join` prefixes right-side fields with `right.`. |
 | `substring(field, 0, 200)` | `substring(field, from: 0, to: 200)` | The first parameter (expression) is positional, but `from:` and `to:` are named optional parameters and must include their names. |
 | `filter host = "A"` | `filter host == "A"` | DQL uses `==` for equality comparison, not `=`. Single `=` is assignment (e.g., in `fieldsAdd`, summarize aliases). |
-| `fetch logs, from: toTimestamp('2026-01-01')` | `fetch logs, from: -24h` | `from:` / `to:` accept duration literals (e.g., `-24h`, `-7d`) or `now()` expressions — not `toTimestamp()`. For absolute ranges use `timeframe: "start/end"` (ISO 8601). |
+| `fetch logs, from: toTimestamp('2026-01-01')` | `fetch logs, from: toTimestamp("2026-01-01")` | Strings take double quotes only; single quotes are a parse error. `from:` / `to:` accept duration literals (e.g., `-24h`, `-7d`), `now()` expressions, quoted ISO strings, and `toTimestamp("…")`. |
 | `filter log.level == "ERROR"` | `filter loglevel == "ERROR"` | Log severity field is `loglevel` (no dot) — `log.level` does not exist. |
 | `sort count() desc` | `summarize n = count()` … `sort n desc` (or `` sort `count()` desc ``) | Bare `count()` in `sort` is read as an aggregation → `PARAMETER_MUST_NOT_BE_AN_AGGREGATION`. Alias the aggregate in `summarize`, or backtick the generated column name. |
 | `length(field)` | `stringLength(field)` | DQL string length function is `stringLength` — there is no `length()`. |
@@ -412,7 +412,7 @@ See [references/operators.md](references/operators.md) for the full `@` alignmen
 
 ### Absolute timestamps
 
-Use ISO 8601 format:
+Use double-quoted ISO 8601 strings, comma-separated:
 
 ```dql-snippet
 from:"2024-01-15T08:00:00Z", to:"2024-01-15T09:00:00Z"

@@ -176,9 +176,9 @@ fetch bizevents, from: now()-24h
 
 ### Empty-State Check
 
-When any signal query returns no rows, do not report "no data found" — first confirm
-whether the application sends GenAI telemetry at all. These two presence checks show
-which signal families are present:
+When a signal query returns no rows, first confirm whether the application sends GenAI
+telemetry at all (the **Empty-State Rule** below says when to skip this). These two presence
+checks show which signal families are present:
 
 ```dql
 fetch spans, from: now()-24h
@@ -231,12 +231,53 @@ for parameter values you can reasonably assume.
 default (there is no cost field in the data). Ask the user for them before
 estimating USD; never use prices from memory. See [cost-and-tokens.md](references/cost-and-tokens.md).
 
+### DQL Rules
+
+DQL rejects the right-hand forms. Write the left-hand ones.
+
+| Write | Not |
+|---|---|
+| `by: {time = bin(start_time, 1h)}`, then sort on `time` | `by: {bin(start_time, 1h)}`, then sort on `start_time` — `summarize` keeps only its `by:` and aggregate fields |
+| `from: "2026-10-25T00:00:00Z", to: "2026-10-26T00:00:00Z"` | the same timestamps unquoted |
+| `lower(x)` | `toLower(x)` |
+| `contains(x, "y")` | `x contains "y"` |
+| `in(x, {"a", "b"})` | `x in ["a", "b"]`, `x in ("a", "b")` |
+| `sum(if(cond, x))`, `countDistinct(if(cond, x))` | `sumIf`, `countDistinctIf` — only `countIf` exists |
+| `toTimestamp("2026-10-25T00:00:00Z")` | `makeTimestamp(…)` |
+| `parse x, "JSON:j"` | `json(x)` |
+| `fieldsSummary <field>`, `fieldsFlatten <field>` | either command without a field |
+| data sources such as `fetch spans`, `fetch bizevents`, `smartscapeNodes`, `smartscapeEdges` | `fetch documents` — not a data object |
+
+**Provider values differ by instrumentation.** Bedrock arrives as, for example, `amazon`,
+`aws.bedrock`, `aws_bedrock`, `AWS Bedrock` or `bedrock`; Azure OpenAI as `azure.ai.openai`,
+`Azure OpenAI` or `azure` (some instrumentations report it as `openai`). Before filtering on a
+provider, get the real values — reuse a `by: {gen_ai.provider.name}` result from this turn, or
+run:
+
+```dql
+fetch spans, from: now()-24h
+| filter isNotNull(gen_ai.request.model)
+| summarize spans = count(), by: {gen_ai.provider.name}
+| sort spans desc
+```
+
+Then filter with `in(gen_ai.provider.name, {…})` on the matching values. Don't substring-match:
+`"bedrock"` misses `amazon` and also matches the agent runtime `aws.bedrock_agentcore`.
+
 ### Empty-State Rule
 
-When any signal query returns no rows, run the two presence checks in the
-**Empty-State Check** capability above before responding — never reply "no data found".
-If `has_genai` is zero, report that the application appears not to be instrumented for AI
-Observability yet; if only a specific family is zero, say which signal type is missing.
+Never answer "no data found". When a query returns no rows, run the presence checks in
+**Empty-State Check** (once per turn) and report what they show: no GenAI telemetry at all,
+or which signal family is missing.
+
+Skip the presence checks if an earlier query this turn already returned GenAI rows. Either
+way, say "this query returned no rows for <filters>" — not "there is
+no data" — name what you did not check (another spelling of a filtered provider, model or
+agent name, or a wider time window), and offer that as the next query.
+
+An empty `trace.id` lookup: first check that the filter used `toUid("<hex>")` —
+`trace.id == "<hex>"` silently returns no rows. Only then say the trace is outside the time
+window or was not ingested.
 
 ### Scope Boundary
 

@@ -40,7 +40,7 @@ Both are replaced by `builtin:infrastructure.disk.edge.anomaly-detectors` — a 
    ```bash
    dtctl get settings --schema builtin:infrastructure.disk.edge.anomaly-detectors -o json --plain
    ```
-7. Disable classic entries by setting `enabled: false` and applying the update — do not delete them to preserve rollback capability.
+7. Disable classic entries by setting `enabled: false` and applying the update — do not delete them to preserve rollback capability. `builtin:anomaly-detection.infrastructure-disks` has no top-level `enabled`; set the three nested flags (`diskLowSpaceDetection`, `diskLowInodesDetection`, `diskSlowWritesAndReadsDetection`) to `false`. A detection in `custom` mode cannot be disabled with its mode and threshold still set: the API rejects `detectionMode: custom` and `customThresholds` on a disabled detection ("Property should not be set as it does not satisfy the precondition: enabled = 'true'"). For those, remove both properties from the disable body. Detections in `auto` mode were accepted with `detectionMode: auto` still set. Keep the object's earlier body as the rollback copy, because a custom threshold such as 10% is not kept once it is removed.
 
 ## Migration mapping
 

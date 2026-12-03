@@ -26,7 +26,9 @@ Monitor web vitals across page loads and SPA navigations. These metrics directly
 - **FCP (First Contentful Paint)**: Good < 1.8s | Needs Improvement 1.8–3.0s | Poor > 3.0s (field: `web_vitals.first_contentful_paint`, nanoseconds; no dedicated metric — use event-based query)
 - **FID (First Input Delay)** *(deprecated, replaced by INP in March 2024)*: Good < 100ms | Needs Improvement 100–300ms | Poor > 300ms (field: `web_vitals.first_input_delay`, nanoseconds). Include FID queries only when working with historical data from tenants that collected it before March 2024.
 
-> **Unit difference:** Event-based `web_vitals.*` fields store durations in **nanoseconds** — use duration literals (`2500ms`, `4s`) for thresholds. The `dt.frontend.web.page.*` metrics (LCP, INP, FID) store values in **milliseconds** — use plain numbers (`2500`, `4000`) for thresholds. Exception: `dt.frontend.web.page.cumulative_layout_shift` stores CLS × 10,000 as an integer — not milliseconds.
+> **Unit difference:** Event-based `web_vitals.*` fields store durations in **nanoseconds** — use duration literals (`2500ms`, `4s`) for thresholds when filtering or comparing the raw field; after the `double` conversion used for percentiles (see below), use plain millisecond numbers. The `dt.frontend.web.page.*` metrics (LCP, INP, FID) store values in **milliseconds** — use plain numbers (`2500`, `4000`) for thresholds. Exception: `dt.frontend.web.page.cumulative_layout_shift` stores CLS × 10,000 as an integer — not milliseconds.
+
+> **Percentile accuracy:** `percentile()` directly over the nanosecond `web_vitals.*` duration fields can deviate by about 5% from the exact value and can return identical results for different groups. The event-based queries below therefore convert durations to `double` milliseconds first (`toDouble(field) / toDouble(1ms)`) and compare against plain numbers (`2500`, `200`), not duration literals. See [percentile-accuracy.md](percentile-accuracy.md).
 
 **Alerting:** Critical if p75 values fall into "poor" range for more than 1 hour
 
@@ -95,9 +97,12 @@ Overview of Core Web Vitals from page summary events (traditional full-page navi
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd
+    lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms),
+    inp_ms = toDouble(web_vitals.interaction_to_next_paint) / toDouble(1ms)
 | summarize
-    lcp_p75 = percentile(web_vitals.largest_contentful_paint, 75),
-    inp_p75 = percentile(web_vitals.interaction_to_next_paint, 75),
+    lcp_p75 = percentile(lcp_ms, 75),
+    inp_p75 = percentile(inp_ms, 75),
     cls_p75 = percentile(web_vitals.cumulative_layout_shift, 75),
     by: {frontend.name}
 ```
@@ -112,9 +117,12 @@ Overview of Core Web Vitals from view summary events (SPA soft navigations):
 fetch user.events, from: now() - 2h
 | filter characteristics.has_view_summary
 | filter dt.rum.application.type == "web"
+| fieldsAdd
+    lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms),
+    inp_ms = toDouble(web_vitals.interaction_to_next_paint) / toDouble(1ms)
 | summarize
-    lcp_p75 = percentile(web_vitals.largest_contentful_paint, 75),
-    inp_p75 = percentile(web_vitals.interaction_to_next_paint, 75),
+    lcp_p75 = percentile(lcp_ms, 75),
+    inp_p75 = percentile(inp_ms, 75),
     cls_p75 = percentile(web_vitals.cumulative_layout_shift, 75),
     by: {frontend.name}
 ```
@@ -130,17 +138,18 @@ Monitor LCP performance:
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms)
 | summarize
-    p50_lcp = percentile(web_vitals.largest_contentful_paint, 50),
-    p75_lcp = percentile(web_vitals.largest_contentful_paint, 75),
-    p90_lcp = percentile(web_vitals.largest_contentful_paint, 90),
+    p50_lcp = percentile(lcp_ms, 50),
+    p75_lcp = percentile(lcp_ms, 75),
+    p90_lcp = percentile(lcp_ms, 90),
     by: {frontend.name}
 | fieldsAdd
     lcp_rating = if(
-        p75_lcp < 2500ms,
+        p75_lcp < 2500,
         "good",
         else: if(
-            p75_lcp < 4s,
+            p75_lcp < 4000,
             "needs_improvement",
             else: "poor"
         )
@@ -156,16 +165,17 @@ Monitor responsiveness — the Core Web Vital for interactivity (replaced FID as
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd inp_ms = toDouble(web_vitals.interaction_to_next_paint) / toDouble(1ms)
 | summarize
-    p75_inp = percentile(web_vitals.interaction_to_next_paint, 75),
-    p95_inp = percentile(web_vitals.interaction_to_next_paint, 95),
+    p75_inp = percentile(inp_ms, 75),
+    p95_inp = percentile(inp_ms, 95),
     by: {frontend.name}
 | fieldsAdd
     inp_rating = if(
-        p75_inp < 200ms,
+        p75_inp < 200,
         "good",
         else: if(
-            p75_inp < 500ms,
+            p75_inp < 500,
             "needs_improvement",
             else: "poor"
         )
@@ -207,16 +217,17 @@ Monitor when the first content renders. FCP is a diagnostic metric — not part 
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd fcp_ms = toDouble(web_vitals.first_contentful_paint) / toDouble(1ms)
 | summarize
-    p75_fcp = percentile(web_vitals.first_contentful_paint, 75),
-    p90_fcp = percentile(web_vitals.first_contentful_paint, 90),
+    p75_fcp = percentile(fcp_ms, 75),
+    p90_fcp = percentile(fcp_ms, 90),
     by: {frontend.name}
 | fieldsAdd
     fcp_rating = if(
-        p75_fcp < 1800ms,
+        p75_fcp < 1800,
         "good",
         else: if(
-            p75_fcp < 3s,
+            p75_fcp < 3000,
             "needs_improvement",
             else: "poor"
         )
@@ -235,16 +246,17 @@ Monitor legacy interactivity metric:
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd fid_ms = toDouble(web_vitals.first_input_delay) / toDouble(1ms)
 | summarize
-    p75_fid = percentile(web_vitals.first_input_delay, 75),
-    p95_fid = percentile(web_vitals.first_input_delay, 95),
+    p75_fid = percentile(fid_ms, 75),
+    p95_fid = percentile(fid_ms, 95),
     by: {frontend.name}
 | fieldsAdd
     fid_rating = if(
-        p75_fid < 100ms,
+        p75_fid < 100,
         "good",
         else: if(
-            p75_fid < 300ms,
+            p75_fid < 300,
             "needs_improvement",
             else: "poor"
         )
@@ -260,8 +272,9 @@ Track LCP trends over time for deployment regression detection:
 ```dql
 fetch user.events, from: now() - 24h
 | filter characteristics.has_page_summary
+| fieldsAdd lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms)
 | summarize
-    p75_lcp = percentile(web_vitals.largest_contentful_paint, 75),
+    p75_lcp = percentile(lcp_ms, 75),
     by: {frontend.name, time_bucket = bin(start_time, 1h)}
 | sort time_bucket asc
 ```
@@ -273,9 +286,10 @@ Analyze per-page performance:
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms)
 | summarize
     page_views = count(),
-    p75_lcp = percentile(web_vitals.largest_contentful_paint, 75),
+    p75_lcp = percentile(lcp_ms, 75),
     by: {frontend.name, page.name}
 | filter page_views > 100
 | sort p75_lcp desc
@@ -290,10 +304,13 @@ Analyze per-route performance in single-page applications using view summaries:
 fetch user.events, from: now() - 2h
 | filter characteristics.has_view_summary
 | filter dt.rum.application.type == "web"
+| fieldsAdd
+    lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms),
+    inp_ms = toDouble(web_vitals.interaction_to_next_paint) / toDouble(1ms)
 | summarize
     view_count = count(),
-    p75_lcp = percentile(web_vitals.largest_contentful_paint, 75),
-    p75_inp = percentile(web_vitals.interaction_to_next_paint, 75),
+    p75_lcp = percentile(lcp_ms, 75),
+    p75_inp = percentile(inp_ms, 75),
     p75_cls = percentile(web_vitals.cumulative_layout_shift, 75),
     by: {frontend.name, view.name}
 | filter view_count > 50
@@ -310,9 +327,12 @@ Compare performance across devices:
 ```dql
 fetch user.events, from: now() - 2h
 | filter characteristics.has_page_summary
+| fieldsAdd
+    lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms),
+    inp_ms = toDouble(web_vitals.interaction_to_next_paint) / toDouble(1ms)
 | summarize
-    p75_lcp = percentile(web_vitals.largest_contentful_paint, 75),
-    p75_inp = percentile(web_vitals.interaction_to_next_paint, 75),
+    p75_lcp = percentile(lcp_ms, 75),
+    p75_inp = percentile(inp_ms, 75),
     p75_cls = percentile(web_vitals.cumulative_layout_shift, 75),
     by: {frontend.name, device.type}
 ```

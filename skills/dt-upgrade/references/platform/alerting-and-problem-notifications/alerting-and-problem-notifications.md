@@ -137,6 +137,7 @@ The following classic Settings schemas must be migrated to the corresponding gen
 - Rework alerting configs that use Management Zones (requires Management Zone migration to be complete first — see the [Management Zones upgrade reference](../management-zones/management-zones.md))
 - Rework alerting configs that use Alerting Rules
 - Migrate towards DQL-based alerting configs (`builtin:davis.anomaly-detectors`)
+- Provide a service user for each new detector's `executionSettings.actor`. A regular user's UUID is rejected (`Provided actor is not a valid service user or access is restricted`), so create or identify the service user before applying any detector. Per Dynatrace documentation it needs read access to the Grail data the detector queries and `davis:analyzers:execute`.
 - Set up Workflow-based alert notifications
 
 ### Tracking queries
@@ -175,6 +176,13 @@ Classic problem alerting profiles scoped notifications by Management Zone, sever
 - For each `builtin:problem.notifications` entry, identify which problem alerting profile it referenced and document that profile's filter criteria (severity, event type, Management Zone scope, delay)
 - Migrate the problem notification to a Workflow and encode the profile's filter criteria as the Workflow's problem trigger condition (DQL filter expressions on `event.severity`, `event.category`, `smartscape.affected_entity.ids`, etc.)
 - Once all problem notifications are migrated, decommission the now-unused problem alerting profiles
+
+**Check a real problem before activating a Workflow.** Observed on one tenant, with a probe detector set to fire immediately:
+
+- Events and problems from a new `builtin:davis.anomaly-detectors` detector did not carry `k8s.namespace.name` or `dt.host_group.id`. A trigger filter on those fields never matched. Put the dimensions in the query's `by:` and `fieldsKeep`, and copy them into the event template (`k8s.namespace.name: "{k8s.namespace.name}"`). After that, the problems carried both fields and the Workflow triggered.
+- Those problems had no `entity_tags` field. A payload that reads `event()["entity_tags"]` failed with `Object of type StrictUndefined is not JSON serializable`. Read optional fields with `event().get("entity_tags", [])`.
+- A Workflow whose actor was a regular user failed with `Could not run workflow task on behalf of '<user>'. Please ensure Authorization Settings are configured`. Setting the Workflow's `actor` to the service user fixed it, and the HTTP task then succeeded.
+- `dtctl exec workflow --input` does not fill `event()`, so it cannot test an event-triggered payload. Fire a real event instead. A throwaway detector with an `ABOVE 0` threshold on a request count fired in about 8 minutes. Disable it afterwards.
 
 ### Tracking queries
 

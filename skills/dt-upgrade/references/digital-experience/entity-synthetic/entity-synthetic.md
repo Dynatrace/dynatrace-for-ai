@@ -235,7 +235,7 @@ smartscapeNodes FRONTEND, from:-180d
 
 ## entityAttr() Replacement Patterns
 
-`entityAttr()` is not supported in Smartscape queries. The replacement depends on query type — see [dql-function-migration.md](dql-function-migration.md#entityattr) for the general rule:
+`entityAttr()` is not supported in Smartscape queries. The replacement depends on query type — see [dql-function-migration.md](../../platform/entity-queries/dql-function-migration.md#entityattr) for the general rule:
 
 - **Signal queries** (`timeseries`, `fetch logs`, etc.): use `getNodeField(dt.smartscape.<type>, "field")`
 - **Node queries** (`smartscapeNodes`): access the field directly (`name`, `tags`, etc.)

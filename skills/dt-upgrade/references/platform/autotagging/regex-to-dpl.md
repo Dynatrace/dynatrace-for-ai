@@ -24,7 +24,7 @@ Classic (2nd gen) auto-tagging extracted tag values with regexes. For example:
 
 For a host group `aws_Kpayment_`, this captures everything after `K` up to `_` — the value `payment`.
 
-In 3rd gen, central enrichment configuration derives the value with a **DPL transformation** on a OneAgent source attribute (`host.dt.host_group.id`, the host name, a process-group name, …; source attributes carry a `host.` / `process.` prefix — see [autotagging.md](autotagging.md#option-c--central-enrichment-configuration)). Same intent — recover a value from a structured name — but expressed in Dynatrace Pattern Language instead of a regex. The segment to keep is marked with `:value`; the enrichment rule maps that to the target key, so each rule produces exactly **one** primary tag.
+In 3rd gen, central enrichment configuration derives the value with a **DPL transformation** on a OneAgent source attribute (`dt.host_group.id`, the host name, a process-group name, …; most source attributes carry a `host.` / `process.` prefix, the host group does not — see [autotagging.md](autotagging.md#option-c--central-enrichment-configuration)). Same intent — recover a value from a structured name — but expressed in Dynatrace Pattern Language instead of a regex. The segment to keep is marked with `:value`; the enrichment rule maps that to the target key, so each rule produces exactly **one** primary tag.
 
 ## Supported DPL matcher subset
 

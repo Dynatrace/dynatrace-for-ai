@@ -96,7 +96,9 @@ Then give these recommended actions, in this order:
   `ReadConfig, storage:spans:read, storage:entities:read`. No write scope is needed or used.
 - Deploy the generated bodies with whatever tooling you prefer — Monaco, Terraform, `dtctl`, or a
   direct API `POST` to `/api/config/v1/service/requestAttributes`. Review, then remove the
-  originals so both do not capture at once.
+  originals so both do not capture at once. Writing a request attribute through Config v1 needs
+  the `CaptureRequestData` scope on the API token; `WriteConfig` alone returns 403 ("Token is
+  missing required scope. Use one of: CaptureRequestData").
 - Delete the request attributes reported as obsolete.
 - Manually rework any request attribute the migrator reports as not coverable.
 

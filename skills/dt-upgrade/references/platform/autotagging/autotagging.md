@@ -216,17 +216,19 @@ This is the **nearest analog to classic auto-tagging**: a central, rule-based en
    - **Kubernetes labels or annotations** → a namespace, workload, or pod label/annotation rule, see [Kubernetes telemetry](#kubernetes-telemetry).
 6. **Anything else** → do not guess a source attribute. Fall back to [Option A](#option-a--oneagent-enrichment)/[B](#option-b--opentelemetry-resource-attributes) at the source or [Option D](#option-d--openpipeline-primary-grail-tag-rules-last-resort), and report the rule as unmapped.
 
-**Source attributes and Grail field names are different namespaces — do not mix them.** An enrichment rule's *source attribute* is scoped to the entity it reads and carries a `host.` / `process.` prefix (`host.dt.host_group.id`); the *Grail field* the same data lands in, and the field used in a rule **condition**, is the unprefixed name (`dt.host_group.id`). Use the prefixed form only in the source-attribute dropdown.
+**Source attributes and Grail field names are different namespaces — do not mix them.** An enrichment rule's *source attribute* is scoped to the entity it reads and usually carries a `host.` / `process.` prefix (`host.tags.<key>`, `host.custom_metadata.<key>`); the *Grail field* the same data lands in, and the field used in a rule **condition**, is the unprefixed name. **The host group is the exception:** its source attribute is `dt.host_group.id` with no prefix, the same string as the Grail field. Use the string the source-attribute dropdown offers.
 
 Source attribute strings confirmed on a live tenant:
 
 | Classic auto-tag input | Enrichment source attribute | Shape |
 |---|---|---|
-| Host group / `{HostGroup:Name}` | `host.dt.host_group.id` | DPL (or 1:1 if the whole name is the value) |
+| Host group / `{HostGroup:Name}` | `dt.host_group.id` (no prefix) | DPL (or 1:1 if the whole name is the value) |
 | Host tag | `host.tags.<key>` | 1:1 |
 | Process / process-group tag | `process.tags.<key>` | 1:1 |
 | Host custom property | `host.custom_metadata.<key>` | 1:1 |
 | Process custom property | `process.custom_metadata.<key>` | 1:1 |
+
+Do not use `host.dt.host_group.id`. On a test tenant, a rule with that source passed `dtctl create settings --validate-only`, was stored, and never produced a value. A wrong source attribute is not rejected, so check every new rule against fresh data (see [Tracking queries](#tracking-queries)).
 
 **Confirmed available, exact attribute name to be taken from the dropdown:** host name (`{Host:DetectedName}`; the Grail field is `host.name`, but the prefixed source-attribute string was not captured — do not assume it is identical), process-group detected name, AWS tags, Azure tags, Kubernetes namespace labels and annotations. Kubernetes cluster labels and annotations were also seen in the dropdown, but no documented Kubernetes rule type reads them (only namespace, workload, and pod) — confirm on the customer's tenant before relying on them.
 
@@ -444,7 +446,7 @@ User pipelines run after routing and can still change most `primary_tags.*` fiel
 - Route each rule by where its data originates: **Kubernetes** ([Kubernetes telemetry](#kubernetes-telemetry)), **cloud connection** ([Cloud connection telemetry](#cloud-connection-telemetry)), **RUM** ([RUM telemetry](#rum-telemetry)), **Synthetic** ([Synthetic telemetry](#synthetic-telemetry)), and **extension-collected** telemetry ([Extensions telemetry](#extensions-telemetry)) follow their dedicated subsections; host/process telemetry follows the A–D hierarchy below
 - For host/process rules, choose the delivery mechanism following the hierarchy: OneAgent host/process-level (A) → OTEL resource attributes (B) → central enrichment configuration (C) → OpenPipeline primary Grail tag rules (D, last resort)
 - For auto-tag rules that matched infrastructure attributes (host group, host name) — especially those using regex value extraction — prefer central enrichment configuration (Option C); it is the closest 1:1 replacement and needs no per-workload changes (see [regex-to-dpl.md](regex-to-dpl.md) to translate the regexes)
-- When building Option C rules, derive the source attribute from the [fixed source-attribute mappings](#option-c--central-enrichment-configuration) ladder rather than guessing: tags → `host.tags.<key>` / `process.tags.<key>`, custom properties → `host.custom_metadata.<key>` / `process.custom_metadata.<key>`, host group → `host.dt.host_group.id` with DPL. Report rules whose input source is not on that list (Cloud Foundry, AWS/Azure PaaS) as unmapped instead of inventing an attribute
+- When building Option C rules, derive the source attribute from the [fixed source-attribute mappings](#option-c--central-enrichment-configuration) ladder rather than guessing: tags → `host.tags.<key>` / `process.tags.<key>`, custom properties → `host.custom_metadata.<key>` / `process.custom_metadata.<key>`, host group → `dt.host_group.id` (no prefix) with DPL. Report rules whose input source is not on that list (Cloud Foundry, AWS/Azure PaaS) as unmapped instead of inventing an attribute
 - For `DIMENSION` or non-tag `SELECTOR` MZ rules, use OpenPipeline primary Grail tag rules (Option D) or Grail query filters directly
 - Give every Option D rule the matching condition `isNull(primary_tags.<key>)` unless it is meant to overwrite source values
 - Validate coverage: after deploying source-side tags, confirm the data and entities carry the expected `primary_tags.*` before disabling auto-tagging rules. **SERVICE entities never carry `primary_tags.*`** (by design) — for auto-tag rules that targeted services, check spans and service metrics instead, and build segments with an extra Entities include for the team's services (see [Tracking queries](#tracking-queries))
@@ -469,6 +471,8 @@ fetch logs, from: now()-24h
 | summarize logCount = count(), by: {primary_tags.application_name}
 | sort logCount desc
 ```
+
+A new rule tags only records ingested after it exists, so run this with a window that starts after the rule was created, for example `from: now()-10m`. On a test tenant, correct rules showed values within about 5 minutes. If a rule is still empty after that, check its source attribute and condition before waiting longer.
 
 The SERVICE Smartscape node has no `primary_tags.*` fields, so a filter on `primary_tags.team` alone matches a team's data but not its services. Service metrics carry both the primary tag and the service ID, so they link the two — use this as a segment variable and add an **Entities** include `type = SERVICE AND id in ($dt.smartscape.service)` next to the **Data (all types)** include `primary_tags.team = $primary_tags.team`:
 

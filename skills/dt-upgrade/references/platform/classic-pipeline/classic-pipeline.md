@@ -196,6 +196,8 @@ dtctl create settings -f translated-<scope>-pipeline.json --schema builtin:openp
 
 In the output file, locate the `===> RESPONSE <===` section, find the line containing `"constraintViolations":`, and read each entry's `path` and `message`. Each `path` starts with `builtin:openpipeline.logs.pipelines/0/` (or the bizevents equivalent) followed by the stage, processor index, and field — for example `builtin:openpipeline.logs.pipelines/0/processing/processors/18/sampleData` — which locates the exact processor and field. Fix using [translation-issue-fixes/](translation-issue-fixes/), then re-run — repeat until the dry-run passes with no violations.
 
+`--validate-only` validates a **create**. Run against a pipeline that already exists (for example, when adding a processor to the live pipeline later), it fails on the unique `customId` rule instead of validating the processors, which is not a processor fault. For an update, back up the live object, apply the modified object, and read it back to confirm the stages you meant to change.
+
 **Without `settings:objects:write` — static confirmation only:**
 
 You cannot run the dry-run. Confirm instead that every check in [static-validation-checklist.md](static-validation-checklist.md) comes back clean against the full artifact (processing rules included) and that the Step 6 event.type scan is clear, then restate the residual-risk caveat from [Prerequisites](#prerequisites): the artifact should still be validated or applied by a write-capable context before it is treated as production-ready.
@@ -278,6 +280,10 @@ Append the new entry to `routingEntries`, save the modified `value` object to `u
 ```dtctl
 dtctl apply -f updated-routing.json
 ```
+
+When updating an existing settings object, `dtctl apply -f` worked with the full object as returned by `dtctl get settings` (`objectId`, `schemaId`, `scope`, `value`). `dtctl diff -f` could not read that file ("could not determine resource type or ID"), so do not rely on it as a preview for settings objects.
+
+**Confirm with completed time bins.** After going live, compare stored record counts per completed time bin (for example 2-minute bins by namespace) before and after the routing write. A query over the most recent minutes undercounts, because those records are not ingested yet, and can look like a large loss. On a test tenant, the latest 2 minutes showed about 1,750 records while the completed bins held about 6,000.
 
 - **Via configuration as code:** Embed the updated routing table in the same resource configuration as the pipeline.
 

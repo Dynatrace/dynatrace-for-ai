@@ -4,7 +4,7 @@ description: >
   Guide users through Dynatrace upgrade from classic/2nd-gen to 3rd-gen.
   Assess tenant readiness, run tracking queries, identify migration actions
   for dashboards, entity queries, IAM, management zones, OpenPipeline,
-  service detection, logs, K8s, RUM, synthetic, alerting.
+  service detection, logs, K8s, RUM, Session Replay, synthetic, alerting.
   Includes cloud integration migration (AWS, Azure, GCP) from classic
   to new (Smartscape on Grail): connection discovery, metric mapping,
   and cutover.
@@ -15,7 +15,8 @@ description: >
   pipeline upgrade, classic processing rules,
   ActiveGate, authToken, auth token,
   DynaKube, dynatrace-operator, classicFullStack, Platform token,
-  enable RUM on Grail, RUM migration, mobile RUM, web RUM, Experience Vitals.
+  enable RUM on Grail, RUM migration, mobile RUM, web RUM, Experience Vitals,
+  enable Session Replay on Grail, Session Replay migration, user.replays.
 license: Apache-2.0
 ---
 
@@ -81,6 +82,8 @@ Reread the plan critically and raise concerns *before* starting. One task at a t
 3. **Tracking query** — re-run the area's queries and paste the output.
 4. **Pre-write validation** — only where the area's reference documents one, using exactly the command it names.
 
+**Optional: a documentation lookup.** If the Dynatrace MCP server is available, you can ask it (`ask-dynatrace-docs`) when a string, field name, permission or error cause is uncertain. This is a lookup, not a validation check, and the skill works without it. Treat the answer as a lead and confirm it against the tenant: the UI dropdown, the API error body, `--validate-only` where the schema supports it, or a probe query. It explains errors and permissions well, but can be wrong on exact syntax and serialized formats.
+
 **Do not assume a dry run exists.** `dtctl apply --dry-run` is a client-side preview only: it reports success without contacting the API, even for a schema that does not exist. For most object types there is no server-side validation before the real write, so checks 1 and 2 are the primary verification, not a fallback. Never describe a client-side parse as validation, and "the API accepted it" is not evidence that the config does what the classic object did.
 
 ### Stage 5 — Wrap up
@@ -140,7 +143,6 @@ Cross-cutting utilities reused by multiple upgrade references.
 | Management Zones | Segments / IAM policies / Grail buckets | [management-zones.md](references/platform/management-zones/management-zones.md) |
 | Autotagging | Source-side / central / OpenPipeline primary tags | [autotagging.md](references/platform/autotagging/autotagging.md) |
 | Custom devices (entity API) | Smartscape API | [custom-devices.md](references/platform/custom-devices/custom-devices.md) |
-| SNMP custom device monitoring; ICMP/TCP `MULTI_PROTOCOL` monitors with `targetFilter` (dynamic entity lookup) | SNMP extension (`com.dynatrace.extension.snmp`) autodiscovery; `NETWORK_AVAILABILITY` monitors with static host targeting (dtctl/Settings API) or `MULTI_PROTOCOL` monitors with explicit `targetList` (Environment API v2) | [custom-devices-synthetic.md](references/platform/custom-devices/custom-devices-synthetic.md) |
 | Classic alerting and problem notifications (metric events, disk rules, AWS anomaly detection, process availability, alerting profiles, notification integrations) | DQL-based anomaly detectors, edge-side detectors, Workflow notifications | [alerting-and-problem-notifications.md](references/platform/alerting-and-problem-notifications/alerting-and-problem-notifications.md) |
 | Classic pipeline (Logs, Business events) | OpenPipeline pipelines | [classic-pipeline.md](references/platform/classic-pipeline/classic-pipeline.md) |
 | Classic credential vault API (`/api/v2/credentials`, `@dynatrace-sdk/client-classic-environment-v2`) | Platform Credential Vault API (`/platform/credential-vault/v1/`, `@dynatrace-sdk/client-credential-vault`) | [credential-vault.md](references/platform/credential-vault/credential-vault.md) |
@@ -181,7 +183,6 @@ Cross-cutting utilities reused by multiple upgrade references.
 | VMware ActiveGate integration | VMware Extension | [vmware-activegate-integration.md](references/infrastructure-observability/vmware-activegate-integration/vmware-activegate-integration.md) |
 | CloudFoundry ActiveGate integration | CloudFoundry Extension | [cloudfoundry-activegate-integration.md](references/infrastructure-observability/cloudfoundry-activegate-integration/cloudfoundry-activegate-integration.md) |
 | Classic Maintenance Windows | Gen3 Maintenance Windows | [classic-maintenance-windows.md](references/infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md) |
-| Classic maintenance windows scoped to synthetic monitors (`SYNTHETIC_TEST`, `SYNTHETIC_TEST_STEP`, `HTTP_CHECK`, `HTTP_CHECK_STEP`, `SYNTHETIC_LOCATION`, `EXTERNAL_SYNTHETIC_TEST`, `EXTERNAL_SYNTHETIC_TEST_STEP` entity types) | Gen3 Maintenance Windows with `dt.smartscape.http_monitor`, `dt.smartscape.browser_monitor`, `primary_tags.<key>`, `dt.security_context`, or segment filters | [classic-maintenance-windows-synthetic.md](references/infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows-synthetic.md) |
 | Classic Database monitoring | Database Observability | [classic-database-monitoring.md](references/infrastructure-observability/classic-database-monitoring/classic-database-monitoring.md) |
 | Classic Network monitoring | Infrastructure Observability extensions | [classic-network-monitoring.md](references/infrastructure-observability/classic-network-monitoring/classic-network-monitoring.md) |
 | Classic Windows Service monitoring | OS Services monitoring | [classic-windows-service-monitoring.md](references/infrastructure-observability/classic-windows-service-monitoring/classic-windows-service-monitoring.md) |
@@ -206,6 +207,8 @@ Cross-cutting utilities reused by multiple upgrade references.
 | Classic Concept | Gen3 Replacement | Reference |
 |---|---|---|
 | 3rd-party monitor integration (`POST /api/v1/synthetic/ext/tests`) | Grail-native events ingest API (`POST /platform/ingest/custom/events/external.tests`) | [ext-monitors-migration.md](references/digital-experience/ext-monitors-migration/ext-monitors-migration.md) |
-| Enable RUM on Grail — bulk frontend enablement (web, mobile; inventory, classify, enable, validate) | RUM on the latest Dynatrace | [enable-rum-on-grail.md](references/digital-experience/enable-rum-on-grail/enable-rum-on-grail.md) |
+| Classic maintenance windows scoped to synthetic monitors (`SYNTHETIC_TEST`, `SYNTHETIC_TEST_STEP`, `HTTP_CHECK`, `HTTP_CHECK_STEP`, `SYNTHETIC_LOCATION`, `EXTERNAL_SYNTHETIC_TEST`, `EXTERNAL_SYNTHETIC_TEST_STEP` entity types) | Gen3 Maintenance Windows with `dt.smartscape.http_monitor`, `dt.smartscape.browser_monitor`, `primary_tags.<key>`, `dt.security_context`, or segment filters | [classic-maintenance-windows-synthetic.md](references/digital-experience/classic-maintenance-windows-synthetic/classic-maintenance-windows-synthetic.md) |
+| SNMP custom device monitoring; ICMP/TCP `MULTI_PROTOCOL` monitors with `targetFilter` (dynamic entity lookup) | SNMP extension (`com.dynatrace.extension.snmp`) autodiscovery; `NETWORK_AVAILABILITY` monitors with static host targeting (dtctl/Settings API) or `MULTI_PROTOCOL` monitors with explicit `targetList` (Environment API v2) | [custom-devices-synthetic.md](references/digital-experience/custom-devices-synthetic/custom-devices-synthetic.md) |
+| Enable RUM and Session Replay on Grail — bulk frontend enablement (web, mobile; inventory, classify, enable, validate) | RUM and Session Replay on the latest Dynatrace | [enable-rum-on-grail.md](references/digital-experience/enable-rum-on-grail/enable-rum-on-grail.md) |
 | RUM Anomaly detection | Frontend health alerts | [rum-anomaly-detection.md](references/digital-experience/rum-anomaly-detection/rum-anomaly-detection.md) |
 | Classic action and session property capturing, and classic user tagging (user tag rules on a web application) | Event and session property capturing, config-less properties; a user tag becomes `user.identifier`, set by `dynatrace.identifyUser()` or by an OpenPipeline rule — there is no Gen3 setting for it | [classic-action-session-properties.md](references/digital-experience/classic-action-session-properties/classic-action-session-properties.md) |

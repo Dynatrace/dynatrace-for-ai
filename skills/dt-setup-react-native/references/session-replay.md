@@ -1,6 +1,6 @@
 # Session Replay
 
-Use this reference when the user has chosen to enable Session Replay (Step 9). It needs the Grail startup flags, a recent plugin, the replay package, an Android build flag, one runtime call, and the console capability. With `userOptIn: true` it also needs a runtime consent flag, added in Step 10 — see `references/user-opt-in.md`.
+Use this reference when the user has chosen to enable Session Replay (Step 9). It needs the Grail startup flags, a recent plugin, the replay package, an Android build flag, and the console capability. Because Session Replay requires opt-in mode, it also needs the runtime consent flag `screenRecordOptedIn: true`, added in Step 10 — see `references/user-opt-in.md`.
 
 If `@dynatrace/react-native-session-replay` is already in `package.json`, only fill in what is missing.
 
@@ -10,7 +10,7 @@ If `@dynatrace/react-native-session-replay` is already in `package.json`, only f
 - [3 — Add the replay package](#3--add-the-replay-package)
 - [4 — Android build flag](#4--android-build-flag)
   - [Opt-in mode is required](#opt-in-mode-is-required)
-- [5 — Turn Session Replay on in code](#5--turn-session-replay-on-in-code)
+- [5 — Turn Session Replay on (`screenRecordOptedIn`)](#5--turn-session-replay-on-screenrecordoptedin)
 - [6 — Masking](#6--masking-ask-the-user)
 - [7 — Console capability](#7--console-capability)
 - [8 — Rebuild](#8--rebuild)
@@ -41,6 +41,8 @@ npm install @dynatrace/react-native-plugin@latest
 
 After upgrading, re-run `npx instrumentDynatrace` and, on iOS, `cd ios && pod install`.
 
+Newer plugin releases load the replay package automatically through the Dynatrace Babel plugin. Older ones do not: there, the app needs `import '@dynatrace/react-native-session-replay';` in its entry file (see the package README), so keep that import and never remove it as "unused".
+
 ## 3 — Add the replay package
 
 If `@dynatrace/react-native-session-replay` is missing from `dependencies`, run:
@@ -62,7 +64,7 @@ sessionReplay.enabled true
 
 iOS has no build-time Session Replay key. A config downloaded from the console with Session Replay selected already contains the Android line.
 
-Why this matters: without the flag the Android build still succeeds and `SessionReplay.configure({ enabled: true })` throws no error, but the agent reports Session Replay as disabled, so nothing is recorded and `SessionReplay.isEnabled()` returns `false`. The flag also adds the build-time hooks for WebViews, dialogs, popups, scrolling and fragments.
+Why this matters: without the flag the Android build still succeeds and nothing in code throws an error, but the agent reports Session Replay as disabled, so nothing is recorded and `SessionReplay.isEnabled()` returns `false`. The flag also adds the build-time hooks for WebViews, dialogs, popups, scrolling and fragments.
 
 ### Opt-in mode is required
 
@@ -71,25 +73,22 @@ The Android Gradle plugin fails the build when `sessionReplay.enabled true` is s
 - `userOptIn` is already `true` on Android: nothing to change.
 - `userOptIn` is `false` or absent: tell the user that Session Replay requires User Opt-In mode, and that the app then collects no data until it calls `applyUserPrivacyOptions(...)` with their consent. If they accept, set `userOptIn true` (Android) and `<key>DTXUserOptIn</key><true/>` (iOS, to keep both platforms in the same privacy mode), re-run `npx instrumentDynatrace`, and treat Step 10 as required. If they decline, treat the answer to Step 9 as no, remove `sessionReplay.enabled true` if it was added, and stop here.
 
-## 5 — Turn Session Replay on in code
+## 5 — Turn Session Replay on (`screenRecordOptedIn`)
 
-Unlike the native agents, the React Native package records only after an explicit call. Add it once at the app root (for example `App.tsx`):
+There is no runtime call to enable Session Replay. It records only when the privacy call from Step 10 passes `screenRecordOptedIn: true` (third argument of `UserPrivacyOptions`) with `DataCollectionLevel.UserBehavior`. `userOptIn: true` switches opt-in mode on; `screenRecordOptedIn` is the Session Replay consent within it. If `screenRecordOptedIn` is omitted or `false`, Session Replay does not record. See `references/user-opt-in.md`.
 
 ```ts
-import React, { useEffect } from 'react';
-import { SessionReplay } from '@dynatrace/react-native-session-replay';
+import { Dynatrace, DataCollectionLevel, UserPrivacyOptions } from '@dynatrace/react-native-plugin';
 
-const App = () => {
-  useEffect(() => {
-    SessionReplay.configure({ enabled: true });
-  }, []);
-
-  return <YourAppEntry />; // keep the existing root component content
-};
+Dynatrace.applyUserPrivacyOptions(
+  new UserPrivacyOptions(DataCollectionLevel.UserBehavior, true, true),
+);
 ```
 
-- With `autoStart: false` (Step 7a), call `configure` after `await Dynatrace.start(...)`, and build the configuration with `.withUserOptIn(true)` — Session Replay requires opt-in mode.
-- `SessionReplay.isEnabled()` reports the effective state — it is `false` when the console capability (section 7) is off, even after `configure({ enabled: true })`.
+**Do not add `SessionReplay.configure(...)`.** It is deprecated and has no effect. If the app already contains one, remove it (any parameters — `enabled: false` does not disable Session Replay either), plus the `SessionReplay` import and any `useEffect` that existed only for it. Details: `references/user-opt-in.md`.
+
+- With `autoStart: false` (Step 7a), build the configuration with `.withUserOptIn(true)` — Session Replay requires opt-in mode.
+- `SessionReplay.isEnabled()` reports the effective state — it reflects the server-side configuration only (it is `false` when the console capability, section 7, is off) and does not reflect `screenRecordOptedIn`.
 - Navigation and `FlatList` / `SectionList` reloads are captured automatically. For another moment, `SessionReplay.trackCustomEvent('User logged in')` is available.
 
 ## 6 — Masking (ask the user)
@@ -102,19 +101,27 @@ Ask: **"Which masking level do you want for Session Replay?"** Until a level is 
 | `Safe` | All editable text fields and WebViews |
 | `Custom` | Starts like `Safest`; the app chooses which view types stay masked |
 
-Apply it after `configure`; a call before `SessionReplay.configure({ enabled: true })` is ignored:
+It can be called at any point, including before the agent has started. The package holds the call until startup completes and applies it then; if it is called several times before that, only the last one is applied:
 
 ```ts
-import { SessionReplay, MaskingConfiguration, MaskableView } from '@dynatrace/react-native-session-replay';
+import React, { useEffect } from 'react';
+import { SessionReplay, MaskingConfiguration } from '@dynatrace/react-native-session-replay';
 
-SessionReplay.setMaskingConfiguration(MaskingConfiguration.Safest());
+const App = () => {
+  useEffect(() => {
+    // Pick one level; if called more than once, the last call wins.
+    SessionReplay.setMaskingConfiguration(MaskingConfiguration.Safest());
 
-// Custom: mask only TextInput fields
-SessionReplay.setMaskingConfiguration(
-  MaskingConfiguration.Custom()
-    .removeAllMaskedViews()
-    .addMaskedViews([MaskableView.TextInput]),
-);
+    // Custom: mask only TextInput fields (also import MaskableView)
+    // SessionReplay.setMaskingConfiguration(
+    //   MaskingConfiguration.Custom()
+    //     .removeAllMaskedViews()
+    //     .addMaskedViews([MaskableView.TextInput]),
+    // );
+  }, []);
+
+  return <YourAppEntry />; // keep the existing root component content
+};
 ```
 
 `MaskableView` covers `TextInput`, `Text`, `Image`, `WebView` and `Switch`. `TextInput` components with `secureTextEntry` are always masked. To mask a single component regardless of level, wrap it in `DTMask` or build a masked variant with `DTWithMask`:

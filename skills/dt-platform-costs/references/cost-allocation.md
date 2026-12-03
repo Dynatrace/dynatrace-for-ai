@@ -24,11 +24,11 @@ event type:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `dt.entity.host` | string | Host entity ID (Host Monitoring, Security) |
+| `dt.smartscape.host` | smartscapeId | Host ID (Host Monitoring, Security; older events: `dt.entity.host`) |
 | `dt.entity.application` | string | Application entity ID (RUM) |
-| `dt.entity.kubernetes_cluster` | string | K8s cluster entity ID (K8s Platform Monitoring, SPM) |
-| `dt.entity.synthetic_test` | string | Synthetic test entity ID (Browser Monitor) |
-| `dt.entity.http_check` | string | HTTP check entity ID (HTTP Monitor — NOT `dt.entity.synthetic_test`) |
+| `dt.smartscape.k8s_cluster` | smartscapeId | K8s cluster ID (K8s Platform Monitoring; older events: `dt.entity.kubernetes_cluster`) |
+| `dt.smartscape.browser_monitor` | smartscapeId | Browser monitor ID (Browser Monitor; older events: `dt.entity.synthetic_test`) |
+| `dt.smartscape.http_monitor` | smartscapeId | HTTP monitor ID (HTTP Monitor — NOT `dt.smartscape.browser_monitor`; older events: `dt.entity.http_check` NOT `dt.entity.synthetic_test`) |
 | `usage.start` / `usage.end` | timestamp | Measurement time window (typically 15 min) |
 | `usage.bucket` | string | Grail bucket name for ingest/query/retain events |
 

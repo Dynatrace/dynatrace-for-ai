@@ -212,7 +212,7 @@ drop `cost_weight` and `total_weight` before presenting:
 ### Daily Cost Trend (rated)
 
 Daily bucketing by `bin(usage.start, 24h)` for event types with `usage.start` (or
-`bin(timestamp, 1d)` for Workflow/SPM), then rate-card join. Outputs `day`,
+`bin(timestamp, 1d)` for Workflow), then rate-card join. Outputs `day`,
 `capability_usage`, `estimated_cost`, `currency_code`.
 
 > Replace `<START>` / `<END>` / `<END_PLUS_2H>` with UTC midnight boundaries. For windows
@@ -411,7 +411,7 @@ correct time field per sub-query (see
 [Best Practice #5](billing-capabilities.md#best-practices)):
 
 - **Base Usage** — the [Base Usage template](billing-capabilities.md#base-usage) already uses `<END_PLUS_2H>` + `effective_start` guard. For daily bucketing, replace the final summarize with `by: {event.type, day = bin(effective_start, 24h)}`
-- **Workflow + SPM** — no `usage.start`: `by: {event.type, day = bin(timestamp, 1d)}`
+- **Workflow** — no `usage.start`: `by: {event.type, day = bin(timestamp, 1d)}`
 - **Metrics Ingest** — already uses `usage.start` in `makeTimeseries`; see the [Per-Day Breakdown](billing-capabilities.md#metrics-ingest--per-day-breakdown) variant
 - **Traces Ingest** — uses `makeTimeseries time: usage.start`; add `day = bin(usage.start, 24h)` to the final aggregation
 

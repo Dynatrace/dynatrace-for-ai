@@ -32,14 +32,14 @@ Use this checklist before building or validating mappings.
    - Better: 20+ samples including edge cases (nulls, partial payloads, each severity).
 3. Confirm event.type coverage scoped to finding class:
    - Detections: `DETECTION_FINDING` samples.
-   - Vulnerabilities: `VULNERABILITY_FINDING` AND `VULNERABILITY_SCAN` samples.
-   - Compliance: `COMPLIANCE_FINDING` AND `COMPLIANCE_SCAN` samples.
+   - Vulnerabilities: `VULNERABILITY_FINDING` AND `VULNERABILITY_SCAN` samples (scan samples only when the vendor provides a scan/assessment event — see item 6).
+   - Compliance: `COMPLIANCE_FINDING` AND `COMPLIANCE_SCAN` samples (same exception).
 4. Confirm provider metadata values:
    - `event.provider`
    - `product.vendor`
    - `product.name`
 5. Collect all expected `object.type` values from the vendor.
-6. Confirm presence or absence of scan references (`scan.id`, `scan.name`) for V/C findings.
+6. Confirm presence or absence of scan references (`scan.id`, `scan.name`) for V/C findings, and whether the vendor provides a scan/assessment event at all. If it does not and a virtual scan event is not trivial to derive, absence of `*_SCAN` events is acceptable (info/warn + owner confirmation), not major.
 7. Ask for known null/missing field behavior from vendor docs.
 8. Ask for at least one payload per severity band if available.
 9. For vulnerability findings: confirm whether `component.name` / `software_component.name` are provided.
@@ -67,7 +67,7 @@ Ask these when information is missing:
 3. "What are all possible `object.type` values in the payload?"
 4. "What `finding.type` values are used and what do they mean?"
 5. "How does the vendor severity string map to your expected risk model?"
-6. "Do scan findings (`VULNERABILITY_SCAN` or `COMPLIANCE_SCAN`) carry the same `scan.id` as the corresponding findings?"
+6. "Does the vendor provide a scan/assessment event? If so, do scan events (`VULNERABILITY_SCAN` or `COMPLIANCE_SCAN`) carry the same `scan.id` as the corresponding findings?"
 7. "Do you have examples of payloads with missing or null values from production?"
 8. "Are you validating a final ingested event or a theoretical mapping draft?"
 9. "If final ingested event: is original API data in `dt.raw_data` or `event.original_content`?"
@@ -95,11 +95,11 @@ Ask these when information is missing:
 1. Diff-highlighted mapping table: `Source Field | Current Target | Suggested Target | Transform | Status (✅/⚠/➕/❌) | Reason`.
 2. Event-type coverage matrix.
 3. Required-field pass/fail matrix (see `validation-policy-and-reporting.md § Validation Rules`).
-4. Scan reference check for V/C findings.
+4. Scan reference check for V/C findings (when the vendor provides scan/assessment events; otherwise note the absence as info/warn with owner confirmation).
 5. `object.type` namespace pass/fail matrix (see `validation-policy-and-reporting.md § Object-Type Namespace Requirements`).
 6. `finding.type` namespace pass/fail matrix.
 7. Sample-value comparison notes against `samples/` (conditional — include only when samples were consulted to resolve a specific doubt; omit when primary references were sufficient).
-8. Discrepancy list grouped by severity: critical → major → minor.
+8. Discrepancy list grouped by severity: critical → major → minor. Each discrepancy states an **Owner**: extension (integration code), OpenPipeline processor, or integration owner (vendor/data-source decision, e.g. whether a scan event exists).
 9. Confidence tier and missing-evidence note.
 10. Validation source note:
    - Final ingested event: include which raw-content field was used (`dt.raw_data` or `event.original_content`).
@@ -128,9 +128,9 @@ Ask these when information is missing:
 
 ## Confidence Tiers
 
-- `high`: Required fields complete, object.type rules pass, finding.type rules pass, scan references present for V/C, value consistency passes across broad samples.
+- `high`: Required fields complete, object.type rules pass, finding.type rules pass, scan references present for V/C (when the vendor provides scan events), value consistency passes across broad samples.
 - `medium`: Core mapping complete but gaps in optional namespaces or type-specific fields, or fewer than 5 samples per type.
-- `low`: Missing required fields, absence of scan events for V/C, or too few representative samples.
+- `low`: Missing required fields, absence of scan events when the vendor does provide them, or too few representative samples.
 
 
 ---
@@ -304,16 +304,18 @@ IP fields must carry the SD `ipAddress` / `ipAddress[]` type (see `validation-po
 
 ```dql-snippet
 // Single ipAddress field, guarding against empty / sentinel values:
-| fieldsAdd client.ip = if(stringLength(content[UserIp]) > 0, toIp(content[UserIp]), else: null)
-| fieldsAdd client.ip = if(content[ip_address] != "UNKNOWN", toIp(content[ip_address]), else: null)
+fieldsAdd client.ip = if(stringLength(content[UserIp]) > 0, toIp(content[UserIp]), else: null)
+fieldsAdd client.ip = if(content[ip_address] != "UNKNOWN", toIp(content[ip_address]), else: null)
 
 // ipAddress[] field — wrap the single cast value in array():
-| fieldsAdd actor.ips = if(stringLength(content[UserIp]) > 0, array(toIp(content[UserIp])), else: null)
+fieldsAdd actor.ips = if(stringLength(content[UserIp]) > 0, array(toIp(content[UserIp])), else: null)
 ```
 
 Guard against empty strings or vendor sentinels (`""`, `"UNKNOWN"`) with `stringLength(x) > 0` or `x != "UNKNOWN"` before casting, so absent IPs become `null` rather than a failed cast. For a **source that is already an array of strings**, cast each element with `iCollectArray` + `toIp()` (see § Iterative operators).
 
 Do not leave an IP value as a plain string when the SD target is `ipAddress` — a plain string assignment fails the rule-16 type check.
+
+**Ownership:** type conversions such as `string` → `ipAddress[]` **cannot be done in extension code** — the extension emits the raw string and the OpenPipeline processors / pre-processors own the cast. Attribute such discrepancies to the OpenPipeline processor, not to the extension.
 
 ---
 
@@ -359,6 +361,7 @@ Present the processors as an ordered list, not a flat mapping table. For each pr
 ## How to apply
 
 - **Workflow A (suggest):** propose a processor chain (generic → per-subcategory → cleanup), not a single processor. Only use transforms expressible with the commands/functions listed above. If a vendor value lives inside a nested JSON blob, parse it in the generic processor via `parse` → `fieldsFlatten`/subscript access — not `jsonPath()` — so subcategory processors receive structured fields.
+- **Ownership:** type conversions (e.g. `string` → `ipAddress[]` via `toIp()`) belong to OpenPipeline processors/pre-processors, not extension code — assign the Owner accordingly in Workflow A suggestions and Workflow B discrepancies.
 - **Workflow B (validate):** flag any provided transform that relies on an OpenPipeline-unavailable construct — most commonly `jsonPath()` — as a discrepancy and suggest the OpenPipeline-valid alternative. Also flag a single-processor design when the integration has multiple `object.type` or `event.type` categories — recommend splitting per the chain architecture above. See `validation-policy-and-reporting.md § Value and Type Checks`.
 
 
@@ -385,6 +388,19 @@ Validation behavior:
 | Vendor-reported value where the integration explicitly intends Smartscape contextualization for an officially supported type | ⚠ recommend normalization to the canonical enum (e.g. `AwsEc2Instance`); preserve the original under a vendor-namespace field if needed |
 | Officially supported type emitted with a malformed canonical value (typo, wrong case) | ⚠ minor — fix typo |
 | `object.type` is null or empty | ❌ critical — required field missing |
+| Generic bucket (`OTHER`, `PSEUDO_RESOURCE`) | ✅ accept, but 🟡 recommend improving — see below |
+
+### Improving Generic Buckets (`OTHER`, `PSEUDO_RESOURCE`)
+
+Generic buckets such as `OTHER` and `PSEUDO_RESOURCE` (vendor placeholders for settings or account-level aggregates) are accepted but should be improved:
+
+- Derive a specific `object.type` from the vendor resource API/kind field (e.g. Prisma `resourceApiName`: `account-agg-entity` = account/subscription-level aggregate; `azure-security-center-settings` = Defender plan setting).
+- For account-level objects, use the account/subscription id as `object.id` and carry the region in a separate field.
+- For settings objects, take `object.id` from the unique resource reference (e.g. an rrn hash) — never a generic literal such as `default`.
+
+### AWS Resource Type Consistency
+
+`aws.resource.type` should be the AWS resource type (`AWS::Service::Resource`, e.g. `AWS::EC2::Subnet`, `AWS::IAM::User`, `AWS::S3::Bucket`, `AWS::EC2::Instance`) **consistently for all event types** of an AWS integration. Map vendor tokens (`SUBNET`, `IAM_USER`, `STORAGE_BUCKET`, `INSTANCE`) in an OpenPipeline lookup/mapping.
 
 ## Smartscape Enrichment Fields Are Post-Ingest, Not Mapping Inputs
 
@@ -397,6 +413,8 @@ Where they belong:
 | Workflow A — Suggest mapping | Do not include `dt.smartscape.*` / `dt.entity.*` / `dt.source_entity` in the suggested mapping. Integrations don't emit these — OpenPipeline writes them at ingest. |
 | Workflow B1 — Static validation | Do not flag absence as a discrepancy. They are not part of the mapping contract. |
 | Workflow B2 — Runtime validation | Check whether enrichment is present on ingested events. **Missing enrichment is not a blocker — it is informational.** On-ingest enrichment is the most efficient mechanism, so absence at runtime is worth noting but not failing. |
+
+**Enrichment matching:** Smartscape / `dt.smartscape_source.*` post-ingest enrichment is matched on a resource identifier (AWS ARN / Azure resource id). Emit `aws.arn` / `azure.resource.id` wherever the raw payload has them — rows without them (IAM users with only a user id, account-level pseudo resources, user identities such as `FOREIGN_ENTITY`) cannot be enriched, so missing enrichment on those rows is expected (info).
 
 When runtime enrichment matters most:
 
@@ -569,3 +587,6 @@ Report `object.type` checks using this table:
 | `CONTAINER_IMAGE` | 3 | container_image.* yes | none | pass |
 | `HOST` | 5 | host.* yes | none | pass |
 | `AwsEksCluster` | 2 | aws.* partial | `aws.region` | major |
+| `IAM_USER` | 4 | aws.* partial | `aws.arn` (user id only) | warn — not enrichable |
+| `PSEUDO_RESOURCE` | 3 | account id as `object.id` | none | accept — improve type |
+| `OTHER` | 2 | n/a | specific type not derived | accept — improve type |

@@ -60,6 +60,13 @@ customer's step and is out of scope here.
    Use the **default window** (`2h`). Widen `--window` (a whole number and `m`, `h` or `d`) only
    reactively, for Request Attributes that came back **No verdict** — dormant members or a silent
    Target Set — then re-run.
+
+   **Exception: a primary tag applied just before this run.** The migrator drops a Primary Tag key
+   that is not on every entry-point span in the window (`primary-tag-key-not-on-all-target-set-entry-point-spans`),
+   and spans ingested before the tag existed do not carry it. Use a window that starts after the
+   tag was applied, for example `--window 20m`, not the default `2h`. On a test tenant the `2h` run
+   30 minutes after tag creation found no candidate, and the `20m` run found the tag and returned
+   `covered`.
 4. Read `<workdir>/summary.json` for the funnel counts, health flags and per-unit verdicts, and
    `<workdir>/report.html` for the bucketed, per-Data-Source detail. Classify every Request
    Attribute by bucket (see below).

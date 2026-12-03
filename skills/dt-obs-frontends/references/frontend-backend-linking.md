@@ -25,6 +25,9 @@ W3C Trace Context populates `trace.id` on `user.events` request events (XHR/Fetc
   - [Trace Context Hint Analysis](#trace-context-hint-analysis)
   - [Slow Requests with Backend Traces](#slow-requests-with-backend-traces)
   - [Cross-Origin Tracing Gaps](#cross-origin-tracing-gaps)
+- [From User Action to Backend Spans](#from-user-action-to-backend-spans)
+  - [All Spans of a User Action](#all-spans-of-a-user-action)
+  - [RUM-Linked Entry Spans of a User Action](#rum-linked-entry-spans-of-a-user-action)
 - [From Backend Span to User Event or Session](#from-backend-span-to-user-event-or-session)
   - [Backend-to-Frontend Lookup](#backend-to-frontend-lookup)
 
@@ -114,6 +117,70 @@ fetch user.events, from: now() - 2h
 ```
 
 **Use Case:** Identify third-party domains where CORS prevents trace header propagation. Configure `Timing-Allow-Origin` on those domains or add them to the allowed-origins list in the RUM configuration.
+
+## From User Action to Backend Spans
+
+RUM Classic linked server-side PurePaths directly to a user action. On the latest Dynatrace the link goes from the request events of the action to traces: take the request events that carry the action's `user_action.instance_id`, then look up their traces in `spans`.
+
+**Rules that apply to both queries:**
+
+- **Scope the action to its session.** `user_action.instance_id` is not globally unique — a small share of values (about 0.3% in one tenant sample) occurs in more than one session. Add `dt.rum.session.id` whenever the session is known.
+- **Use an explicit, tight timeframe.** `spans` is large, and a wide relative window such as `now() - 2h` can hit the scan limit, which stops the query early and returns partial results without failing. Set `<FROM-TIMESTAMP>` slightly before the action starts and `<TO-TIMESTAMP>` a few minutes after it ends, because spans can be written after the request.
+- **No type conversion is needed.** `trace.id` and `span.id` from `user.events` compare directly with `spans.trace.id` and `frontend.link[span.id]` inside a subquery. Wrapping them in `toString()` fails with `INCOMPATIBLE_DATA_TYPES`. (`toUid()` is only needed when filtering `user.events` with a hex literal; see [Backend-to-Frontend Lookup](#backend-to-frontend-lookup).)
+- **Coverage depends on the query.** `user_action.instance_id` is set by the frontend agent, independent of the backend. [All Spans of a User Action](#all-spans-of-a-user-action) needs only `trace.id`, so it covers both W3C Trace Context requests and Server-Timing-linked navigation and resource events (which also carry request fields, so `characteristics.has_request` matches them; see [Mechanisms](#mechanisms)). [RUM-Linked Entry Spans of a User Action](#rum-linked-entry-spans-of-a-user-action) needs `span.id`, so it covers W3C Trace Context requests only. The Cookie mechanism populates neither field (see [Mechanisms](#mechanisms)).
+- **Some requests have no spans.** The backend may not be instrumented or may not have sampled the trace, so the number of traces returned can be lower than the number of traced request events.
+
+### All Spans of a User Action
+
+Return every span of the traces that the action's requests started — the closest equivalent of the classic PurePath view:
+
+```dql-template
+fetch spans, from: "<FROM-TIMESTAMP>", to: "<TO-TIMESTAMP>"
+| filter trace.id in [
+    fetch user.events, from: "<FROM-TIMESTAMP>", to: "<TO-TIMESTAMP>"
+    | filter characteristics.has_request
+    | filter user_action.instance_id == "<USER-ACTION-INSTANCE-ID>"
+    | filter dt.rum.session.id == "<SESSION-ID>"
+    | filter isNotNull(trace.id)
+    | summarize trace_ids = collectDistinct(trace.id)
+    | expand trace_ids
+    | fields trace_ids
+  ]
+| fields
+    start_time,
+    trace.id,
+    span.id,
+    span.parent_id,
+    span.name,
+    endpoint.name,
+    duration,
+    is_rum_entry = isNotNull(frontend.link)
+| sort start_time asc
+```
+
+**Use Case:** Inspect the full backend call tree behind a slow or failing user action. `is_rum_entry` marks the spans that have a `frontend.link`, that is, the entry points the RUM agent could link to the request.
+
+### RUM-Linked Entry Spans of a User Action
+
+Return only the first server-side span per request, matched through the frontend span ID:
+
+```dql-template
+fetch spans, from: "<FROM-TIMESTAMP>", to: "<TO-TIMESTAMP>"
+| filter isNotNull(frontend.link)
+| filter frontend.link[span.id] in [
+    fetch user.events, from: "<FROM-TIMESTAMP>", to: "<TO-TIMESTAMP>"
+    | filter characteristics.has_request
+    | filter user_action.instance_id == "<USER-ACTION-INSTANCE-ID>"
+    | filter dt.rum.session.id == "<SESSION-ID>"
+    | filter isNotNull(span.id)
+    | summarize span_ids = collectDistinct(span.id)
+    | expand span_ids
+    | fields span_ids
+  ]
+| fields start_time, trace.id, span.id, span.name, endpoint.name, duration
+```
+
+**Use Case:** List one backend entry point per request of the action, for example to compare request durations with the matching service-side durations. Match on `frontend.link[span.id]`, not on `request.is_root_span`: in a validated sample, only 23 of 1002 spans in the action's traces carried a `frontend.link`, while `request.is_root_span` was true for 220 of them. `span.parent_id` of these entry spans equals the frontend span ID, but `frontend.link[span.id]` selects the RUM-linked spans without relying on it.
 
 ## From Backend Span to User Event or Session
 

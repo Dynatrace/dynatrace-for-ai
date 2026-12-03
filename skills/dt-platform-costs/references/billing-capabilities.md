@@ -18,7 +18,7 @@ fields and metering intervals.
 - [Cross-Capability Usage (4 Queries)](#cross-capability-usage-4-queries)
   - [Quick Overview — Combined Query](#quick-overview--combined-query)
   - [Base Usage](#base-usage)
-  - [Workflow + SPM](#workflow--spm)
+  - [Workflow](#workflow)
   - [Metrics Ingest — Billable Volume](#metrics-ingest--billable-volume)
   - [Traces Ingest — Billable Volume](#traces-ingest--billable-volume)
 - [Period Comparison (WoW / MoM)](#period-comparison-wow--mom)
@@ -105,8 +105,8 @@ level in the Account Management Portal.
 
 | # | Query | Covers | Why Separate |
 |---|-------|--------|-------------|
-| 1 | [Base Usage](#base-usage) | All standard billing types (Logs, Events, Host, RUM, Synthetic, etc.) | Uses `coalesce` across billed fields |
-| 2 | [Workflow + SPM](#workflow--spm) | Automation Workflow, Security Posture Management | Count-based metering (distinct per hour), not a billed field |
+| 1 | [Base Usage](#base-usage) | All standard billing types (Logs, Events, Host, RUM, Synthetic, Security Posture Management, etc.) | Uses `coalesce` across billed fields |
+| 2 | [Workflow](#workflow) | Automation Workflow | Count-based metering (distinct `workflow.id` per hour), not a billed field |
 | 3 | [Metrics Ingest — Billable Volume](#metrics-ingest--billable-volume) | Metrics - Ingest & Process | Requires included volume deduction from host monitoring baseline |
 | 4 | [Traces Ingest — Billable Volume](#traces-ingest--billable-volume) | Traces - Ingest & Process | Requires included volume deduction from Full-Stack monitoring baseline |
 
@@ -147,10 +147,10 @@ breakdown for Metrics/Traces).
 <Base Usage>
 | summarize billable_usage = sum(usage), by: {event.type}
 
-// Query 2 — Workflow + SPM (uses <END>, NOT <END_PLUS_5H>)
-// billable_usage = distinct workflow.id per hour (Automation Workflow) or dt.entity.kubernetes_node per hour (SPM), NOT execution count
+// Query 2 — Workflow (uses <END>, NOT <END_PLUS_5H>)
+// billable_usage = distinct workflow.id per hour (Automation Workflow), NOT execution count
 | append [
-  <Workflow + SPM>
+  <Workflow>
   | summarize billable_usage = toDouble(count()), by: {event.type}
 ]
 
@@ -173,23 +173,26 @@ breakdown for Metrics/Traces).
 
 ### Base Usage
 
-All standard billing types **except** Workflow, SPM, Metrics Ingest, and Traces
+All standard billing types **except** Workflow, Metrics Ingest, and Traces
 Ingest (covered by the other queries — this query excludes them because they
 require different metering logic).
+
+Security Posture Management has no billed field. Each deduplicated SPM event
+counts as 1 host-hour, because `event.id` is unique per analysed resource per hour.
 
 > **Emission lag handling.** Some billing event types have emission lag up to
 > ~80 minutes between `usage.start` and `timestamp` (see
 > [Emission Lag table](#billing-event-emission-lag)). A naive `to: <END>` misses
 > late-arriving events. The query extends `to:` by +2h and uses
 > `coalesce(usage.start, timestamp)` as the effective time boundary guard. For
-> types without `usage.start` (Retain, Query, AppEngine), `timestamp` serves as
+> types without `usage.start` (Retain, Query, AppEngine, SPM), `timestamp` serves as
 > the period anchor — these events are never forward-dated, so the guard
 > correctly excludes next-period data.
 
 ```dql-template
 fetch dt.system.events, from: "<START>", to: "<END_PLUS_2H>"
 | filter event.kind == "BILLING_USAGE_EVENT"
-| filter not in(event.type, {"Automation Workflow", "Security Posture Management", "Metrics - Ingest & Process", "Traces - Ingest & Process"})
+| filter not in(event.type, {"Automation Workflow", "Metrics - Ingest & Process", "Traces - Ingest & Process"})
 | fieldsAdd effective_start = coalesce(usage.start, timestamp)
 | filter effective_start >= toTimestamp("<START>") and effective_start < toTimestamp("<END>")
 | fieldsAdd usage = coalesce(billed_gibibyte_hours, billed_host_hours, billed_msu_hours,
@@ -197,6 +200,7 @@ fetch dt.system.events, from: "<START>", to: "<END_PLUS_2H>"
     billed_property_sessions, billed_pod_hours, billed_synthetic_action_count,
     billed_http_request_count, billed_test_result_ingestion_count, billed_invocations,
     `usage.quantity.billable`, `database-instance-hours`)
+| fieldsAdd usage = if(event.type == "Security Posture Management", 1.0, else: usage)  // SPM: count-based, no billed field
 | dedup {event.id, event.type}
 ```
 
@@ -204,21 +208,17 @@ fetch dt.system.events, from: "<START>", to: "<END_PLUS_2H>"
 > `2026-04-28T00:00:00Z`, then `<END_PLUS_2H>` is `2026-04-28T02:00:00Z`. This
 > covers the worst-case RUM Property emission lag (~80 min) with margin.
 
-### Workflow + SPM
+### Workflow
 
-Count-based metering — distinct workflows per hour, distinct K8s nodes per
-hour. The `count()` result represents **workflow-hours** for Automation Workflow
-(distinct `workflow.id` per 1-hour bucket) and **node-hours** for SPM (distinct
-`dt.entity.kubernetes_node` per 1-hour bucket):
+Count-based metering — distinct workflows per hour. The `count()` result
+represents **workflow-hours** (distinct `workflow.id` per 1-hour bucket):
 
 ```dql-template
 fetch dt.system.events, from: "<START>", to: "<END>"
 | filter event.kind == "BILLING_USAGE_EVENT"
-| filter in(event.type, { "Automation Workflow", "Security Posture Management"})
+| filter event.type == "Automation Workflow"
 | fieldsAdd utc_hour = bin(timestamp, 1h)
-| fieldsAdd dedup_key = if(event.type == "Automation Workflow", record(utc_hour, workflow.id))
-| fieldsAdd dedup_key = if(event.type == "Security Posture Management", record(utc_hour, dt.entity.kubernetes_node), else: dedup_key)
-| dedup dedup_key
+| dedup {utc_hour, workflow.id}
 ```
 
 ### Metrics Ingest — Billable Volume
@@ -497,11 +497,11 @@ measurement window end exactly.
 The `usage.start` filter keeps the measurement window accurate while the
 extended `fetch` captures late events.
 
-The other sub-queries (Workflow+SPM, Traces Ingest) are
-**not affected**: Workflow+SPM fetches by `timestamp` (event creation time,
-post-emission) and Traces Ingest re-buckets via `makeTimeseries time: usage.start`
-without filtering on `usage.start` — late events are already captured by the
-`fetch` timeframe.
+The other sub-queries (Workflow, Traces Ingest) are
+**not affected**. Workflow fetches by `timestamp` (event creation time,
+post-emission). Traces Ingest re-buckets via
+`makeTimeseries time: usage.start` without filtering on `usage.start` — late
+events are already captured by the `fetch` timeframe.
 
 The **Base Usage** sub-query handles emission lag by extending `to:` to
 `<END_PLUS_2H>` and guarding on `coalesce(usage.start, timestamp)` — this
@@ -540,7 +540,7 @@ duplicates and preserves cross-bucket siblings.
 |---|---|
 | Multi-type (e.g., Base Usage) | `\| dedup {event.id, event.type}` |
 | Single-type (e.g., Metrics Ingest) | `\| dedup event.id` — safe because the query is already filtered to one `event.type` |
-| Hour/distinct-entity counting (Workflow, SPM) | `\| dedup <compound_key>` (already type-scoped) |
+| Hour/distinct-entity counting (Workflow) | `\| dedup {utc_hour, workflow.id}` (already type-scoped) |
 
 ### Diagnostic query
 

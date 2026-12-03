@@ -260,16 +260,20 @@ Get Web Vitals captured during user actions:
 fetch user.events, from: now() - 2h
 | filter characteristics.has_user_action
 | filter isNotNull(web_vitals.largest_contentful_paint)
+| fieldsAdd
+    lcp_ms = toDouble(web_vitals.largest_contentful_paint) / toDouble(1ms),
+    inp_ms = toDouble(web_vitals.interaction_to_next_paint) / toDouble(1ms),
+    fid_ms = toDouble(web_vitals.first_input_delay) / toDouble(1ms)
 | summarize
     action_count = count(),
-    p75_lcp = percentile(web_vitals.largest_contentful_paint, 75),
-    p75_inp = percentile(web_vitals.interaction_to_next_paint, 75),
-    p75_fid = percentile(web_vitals.first_input_delay, 75),
+    p75_lcp = percentile(lcp_ms, 75),
+    p75_inp = percentile(inp_ms, 75),
+    p75_fid = percentile(fid_ms, 75),
     p75_cls = percentile(web_vitals.cumulative_layout_shift, 75),
     by: {frontend.name}
 ```
 
-**Use Case:** Correlate user actions with Core Web Vitals.
+**Use Case:** Correlate user actions with Core Web Vitals. Values are `double` milliseconds (converted to keep percentiles accurate, see [percentile-accuracy.md](percentile-accuracy.md)); CLS is unitless.
 
 ### API-Reported Actions
 
