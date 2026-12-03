@@ -8,16 +8,19 @@
 
 Gen3 Maintenance Windows are compatible with Grail. Classic maintenance windows will be removed in Phase 3.
 
-**A gen3 maintenance window does not suppress anything.** It enriches matching signals with maintenance metadata — notably `maintenance.is_under_maintenance = true` — and leaves enforcement to the consumer. Problems are still detected, still created, and still alerted on during the window. See [`classic-maintenance-windows.md`](classic-maintenance-windows.md) for the full behavioural picture; everything there applies here too.
+**A gen3 maintenance window does not suppress anything.** It enriches matching signals with maintenance metadata — notably `maintenance.is_under_maintenance = true` — and leaves enforcement to the consumer. Problems are still detected, still created, and still alerted on during the window. See [`classic-maintenance-windows.md`](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md) for the full behavioural picture; everything there applies here too.
 
 > **⚠️ Synthetic execution is NOT paused during a gen3 window.** Classic `disableSyntheticMonitorExecution: true` stopped monitors in scope from running at all. The gen3 counterpart lives under `objectScopes.syntheticMonitors`, and **it is not functional yet** — its presence in an environment's schema does not mean it works, and there is no way to test whether it does. Treat it as non-functional until this documentation says otherwise.
+>
+> **Disabling synthetic monitor execution, disabling problem detection and suppressing alerting are not yet available in gen3 maintenance windows.**
 >
 > Never tell a customer that migrating the window will keep their monitors paused. Monitors will keep executing and generating real traffic against the system under maintenance — a functional regression, not merely a reporting one. Where that traffic matters, automate monitor enable/disable around the window, or accept the executions and exclude them at query time.
 
 ## Customer actions
 
 - Recreate all maintenance windows using the Gen3 maintenance windows feature
-- Migrate 3rd-party monitor integrations with [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) before recreating windows that cover them (Step 2)
+- Migrate 3rd-party monitor integrations with [`ext-monitors-migration.md`](../ext-monitors-migration/ext-monitors-migration.md) before recreating windows that cover them (Step 2)
+- Ask the customer whether to add primary GRAIL tags to the monitors, based on their classic tags, before recreating tag-scoped windows, and add them only if they agree (Step 3)
 - Decide, per monitor, whether to automate enable/disable around the window or accept executions during maintenance while `objectScopes.syntheticMonitors` is non-functional (Step 6)
 - Add `maintenance.is_under_maintenance != true` to every workflow problem trigger and alert-routing rule that should stay quiet during maintenance (Step 10)
 - Disable, not delete, the classic windows once no classic problem notification depends on them (Step 11)
@@ -25,8 +28,8 @@ Gen3 Maintenance Windows are compatible with Grail. Classic maintenance windows 
 ## Prerequisites
 
 - Maintenance windows defined in the classic format
-- **Management zones migrated to segments first.** A window scoped by `managementZones` can only be recreated once [`management-zones.md`](../../platform/management-zones/management-zones.md) has migrated the zone to a segment. Use that segment's filter in the maintenance window — do not derive one from the zone rules here. If the customer does not want to migrate management zones first, reference a segment in the window and set `filter: "*"` instead (Step 2)
-- **3rd-party (external) monitors migrated first.** A window scoped to `EXTERNAL_SYNTHETIC_TEST` or `EXTERNAL_SYNTHETIC_TEST_STEP` can only be recreated once [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) has moved the integration to the Grail events ingest API. Until then there is no Grail data for the window's filter to match. If the customer does not want to migrate the monitors first, migrate the window with `filter: 'matchesValue(dt.smartscape.ext_test, "*")'` instead (Step 2)
+- **Segments in place of management zones.** Gen3 maintenance windows do not accept management zones, so a window scoped by `managementZones` needs a segment for every zone it references before it can be migrated. Either migrate the management zones to segments first with [`management-zones.md`](../../platform/management-zones/management-zones.md) and use each segment's filter in the window (recommended), or create the segments manually, reference them in the window, and set `filter: "*"` (Step 2). Do not derive a filter from the zone rules here
+- **3rd-party (external) monitors migrated first.** A window scoped to `EXTERNAL_SYNTHETIC_TEST` or `EXTERNAL_SYNTHETIC_TEST_STEP` can only be recreated once [`ext-monitors-migration.md`](../ext-monitors-migration/ext-monitors-migration.md) has moved the integration to the Grail events ingest API. Until then there is no Grail data for the window's filter to match. If the customer does not want to migrate the monitors first, migrate the window with `filter: 'matchesValue(dt.smartscape.ext_test, "*")'` instead (Step 2)
 
 ### Required token scopes
 
@@ -86,15 +89,15 @@ Windows without an `entityType` but with `entityTags` or `managementZones` may a
 
   **Required token scopes:** **Platform Token / OAuth** — scope: `storage:filter-segments:read`
 
-  Each segment carries a `uid`, `name`, and `includes` (the DQL filter criteria). Match the resolved zone name against the segment `name`, and run its filter through the synthetic-execution probe in the general guide's [Validation](classic-maintenance-windows.md#validation) section. Rows returned mean the zone covers synthetic monitors. If no replacement segment or primary field exists yet, the window is blocked (Step 2).
+  Each segment carries a `uid`, `name`, and `includes` (the DQL filter criteria). Match the resolved zone name against the segment `name`, and run its filter through the synthetic-execution probe in the general guide's [Validation](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#validation) section. Rows returned mean the zone covers synthetic monitors. If no replacement segment or primary field exists yet, the window is blocked (Step 2).
 
 ### Step 2: Check blockers before building anything
 
 Resolve these before drafting any gen3 definition, and report every window that is blocked:
 
-- **Management zones.** Classic management zones are replaced by **segments** in Gen3, but **the mapping is not 1:1** — a zone's rules have to be reduced to a discriminator that is actually enriched on the data, and that work is its own migration. Do not derive a filter from the zone's rules here. **Migrate the management zone to a segment first, then use that segment in the maintenance window:** until [`management-zones.md`](../../platform/management-zones/management-zones.md) has created the segment that replaces the zone, a window scoped by `managementZones` cannot be recreated. Once it exists, build the gen3 `filter` from that segment's `includes` criteria (Step 4). If the customer does not want to migrate management zones first, reference a segment for the zone in the window and set `filter: "*"`, as described in the general guide's [Management zones without a prior zone migration](classic-maintenance-windows.md#management-zones-without-a-prior-zone-migration).
-- **Classic problem notifications.** Routing still handled by classic `builtin:problem.notifications` cannot carry the maintenance condition from Step 10 and must be migrated to a Workflow first — see [Prerequisite migrations](classic-maintenance-windows.md#prerequisite-migrations). Until then the classic windows stay enabled (Step 11).
-- **3rd-party monitors.** Windows scoped to `EXTERNAL_SYNTHETIC_TEST` or `EXTERNAL_SYNTHETIC_TEST_STEP` cover 3rd-party monitors, which report through the deprecated `POST /api/v1/synthetic/ext/tests` API. Those integrations must be migrated to the Grail events ingest API first, following [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md). Until then there is no Grail data for its filter to match. If the customer does not want to migrate the 3rd-party monitors first, migrate the window anyway with `filter: 'matchesValue(dt.smartscape.ext_test, "*")'`. That filter matches every external monitor once it reports through the events ingest API. Tell the customer that the window covers all external monitors, not only the ones the classic window named, and that it matches nothing until the integration is migrated. Record it as follow-up work, and narrow it to the monitor's `EXT_TEST` ID once the monitor appears in Smartscape (Step 4).
+- **Management zones.** Classic management zones are replaced by **segments** in Gen3, but **the mapping is not 1:1** — a zone's rules have to be reduced to a discriminator that is actually enriched on the data, and that work is its own migration. Do not derive a filter from the zone's rules here. **Migrate the management zone to a segment first, then use that segment in the maintenance window:** until [`management-zones.md`](../../platform/management-zones/management-zones.md) has created the segment that replaces the zone, a window scoped by `managementZones` cannot be recreated. Once it exists, build the gen3 `filter` from that segment's `includes` criteria (Step 4). If the customer does not want to migrate management zones first, reference a segment for the zone in the window and set `filter: "*"`, as described in the general guide's [Management zones without a prior zone migration](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#management-zones-without-a-prior-zone-migration).
+- **Classic problem notifications.** Routing still handled by classic `builtin:problem.notifications` cannot carry the maintenance condition from Step 10 and must be migrated to a Workflow first — see [Prerequisite migrations](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#prerequisite-migrations). Until then the classic windows stay enabled (Step 11).
+- **3rd-party monitors.** Windows scoped to `EXTERNAL_SYNTHETIC_TEST` or `EXTERNAL_SYNTHETIC_TEST_STEP` cover 3rd-party monitors, which report through the deprecated `POST /api/v1/synthetic/ext/tests` API. Those integrations must be migrated to the Grail events ingest API first, following [`ext-monitors-migration.md`](../ext-monitors-migration/ext-monitors-migration.md). Until then there is no Grail data for its filter to match. If the customer does not want to migrate the 3rd-party monitors first, migrate the window anyway with `filter: 'matchesValue(dt.smartscape.ext_test, "*")'`. That filter matches every external monitor once it reports through the events ingest API. Tell the customer that the window covers all external monitors, not only the ones the classic window named, and that it matches nothing until the integration is migrated. Record it as follow-up work, and narrow it to the monitor's `EXT_TEST` ID once the monitor appears in Smartscape (Step 4).
 - **`objectScopes` support.** Re-dump the live schema rather than trusting the property lists in this guide, and check whether `objectScopes` is accepted in this environment (needs `settings:schemas:read`). Step 6 depends on the answer:
 
   ```bash
@@ -103,13 +106,39 @@ Resolve these before drafting any gen3 definition, and report every window that 
 
   In the returned schema, look for `syntheticMonitors` and `suppressProblems` under `objectScopes`.
 
-- **Object budget.** The environment allows **100** `builtin:maintenance-windows` objects; classic allowed 2000. Count synthetic and infrastructure windows together, and plan to consolidate windows that share a schedule. See the general guide's [schema limits](classic-maintenance-windows.md#schema-limits).
+- **Object budget.** The environment allows **100** `builtin:maintenance-windows` objects; classic allowed 2000. Count synthetic and infrastructure windows together, and plan to consolidate windows that share a schedule. See the general guide's [schema limits](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#schema-limits).
 
 ### Step 3: Add primary GRAIL tags to tag-scoped monitors
 
-Skip this step unless a window is scoped by `entityTags`. Classic entity tags have no direct equivalent in Gen3 maintenance windows — primary tags are new Gen3-only functionality and are not derived from classic tags. Apply primary tags to the monitors found in Step 1, so Step 4 can target them.
+Skip this step unless a window is scoped by `entityTags`. Classic entity tags have no direct equivalent in Gen3 maintenance windows, and primary tags are not derived from classic tags automatically. The recommended approach is to add primary GRAIL tags to the monitors, based on their classic tags, before migrating the window. Step 4 can then target them.
 
-If the customer does not want to add primary tags first, or a monitor has no primary tags, skip the update below. Migrate the window with `filter: 'matchesValue(primary_tags.<key>, "*")'`, using the classic tag key, as described in the general guide's [Tags without primary tag coverage](classic-maintenance-windows.md#tags-without-primary-tag-coverage).
+**Ask the customer before you change any monitor.** Adding primary GRAIL tags modifies the customer's synthetic monitor definitions, so it needs their agreement. Explain the two options and wait for their decision:
+
+1. **Add primary GRAIL tags to the monitors (recommended).** The gen3 window matches exactly the monitors the classic window covered. Continue with the rest of this step for every monitor found in Step 1.
+2. **Leave the monitors unchanged.** Skip the rest of this step. Migrate the window with `filter: 'matchesValue(primary_tags.<key>, "*")'`, using the classic tag key, as described in the general guide's [Tags without primary tag coverage](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#tags-without-primary-tag-coverage). The window matches nothing until that primary tag key exists on the monitors.
+
+Do not call the Synthetic API to update any monitor until the customer has chosen option 1.
+
+#### Derive the primary tags from the classic tags
+
+Each classic tag in the window's `entityTags` becomes one `primaryGrailTags` entry on every monitor in scope:
+
+| Classic tag | `primaryGrailTags` entry | Gen3 `filter` (Step 4) |
+|---|---|---|
+| `key:value`, e.g. `env:prod` | `{"key": "env", "value": "prod"}` | `matchesValue(primary_tags.env, "prod")` |
+| `[Context]key:value`, e.g. `[AWS]team:payments` | Drop the context prefix: `{"key": "team", "value": "payments"}` | `matchesValue(primary_tags.team, "payments")` |
+| Key only, e.g. `BM MW` | No mechanical mapping. Propose a key and value to the customer, e.g. `{"key": "maintenance_window", "value": "bm_mw"}` | `matchesValue(primary_tags.maintenance_window, "bm_mw")` |
+
+- **Keys follow the primary tag naming convention.** Normalise them to `snake_case` (`Application Name` → `application_name`), as described in [Naming convention for primary tag keys](../../platform/autotagging/autotagging.md#naming-convention-for-primary-tag-keys). Keep values verbatim — classic tags are case-sensitive, and the filter compares values exactly.
+- **Key-only tags** must not become `<key>: true`. Several key-only tags that share a prefix collapse into one key with several values. Confirm the chosen key and value with the customer before writing.
+- **Take the classic tags from the monitor**, not only from the window. The Step 1 response carries each monitor's `tags`. Use them to check that every monitor carries every tag the window lists, because classic tags use ALL semantics.
+- **Check for key collisions after dropping the context prefix.** Classic tags that differ only by context, such as `[AWS]team:payments` and `[Kubernetes]team:payments`, both become `primary_tags.team`. Tags with the same key under different contexts land on the same primary tag key, even when their values differ. A filter built on that key can then match more monitors, or different ones, than the classic window did. Before writing anything, check the classic tags on all monitors for keys that collide this way, and ask the customer how to resolve each collision, for example by giving each context its own key.
+- **Use the same key and value on every monitor in scope.** The window's filter matches one key and value. A monitor with a different spelling silently drops out of the window.
+- **Add only the tags the maintenance windows filter on**, not every classic tag on the monitor. Primary tags can be limited per entity. The documented default of 20 applies to hosts and processes (see [`autotagging.md`](../../platform/autotagging/autotagging.md)), and no limit is documented for synthetic monitors. If a monitor already carries many primary GRAIL tags, check that the PUT keeps all the new entries (see [Update the monitors](#update-the-monitors)).
+
+Present the mapping (classic tag → primary tag → monitors) to the customer and get confirmation before updating any monitor.
+
+#### Update the monitors
 
 Retrieve each monitor by ID to inspect its full definition, including the `primaryGrailTags` field:
 
@@ -135,7 +164,11 @@ The `primaryGrailTags` field in the response lists the primary GRAIL tags curren
 
 If `primaryGrailTags` is absent or empty, no GRAIL tags have been assigned yet. Note the existing values before updating, as the PUT request replaces the entire field.
 
-Add or update the `primaryGrailTags` entry in the retrieved definition, and send the whole definition back via `PUT /api/v2/synthetic/monitors/<MONITOR_ID>`.
+Append the derived entries to the existing `primaryGrailTags` in the retrieved definition, and keep the entries already there. Send the whole definition back via `PUT /api/v2/synthetic/monitors/<MONITOR_ID>`. Leave the classic `tags` unchanged, because the classic window still depends on them until Step 11.
+
+If `primaryGrailTags` already has an entry with the same key as a derived entry, do not append. With the same value, the tag is already in place and nothing needs adding. With a different value, stop and ask the customer whether to keep the existing value, replace it, or use a different key. Do not overwrite the existing value or add a second entry for that key. How the API handles a duplicate key is not documented here.
+
+Retrieve each monitor again after the PUT, and check that `primaryGrailTags` contains the new entries. Then go to Step 4.
 
 ### Step 4: Translate the scope into the top-level `filter`
 
@@ -149,10 +182,10 @@ Gen3 maintenance windows replace the classic `filters` array (entity type, entit
 | `HTTP_CHECK_STEP` | `matchesValue(dt.smartscape.http_monitor_step, "<SMARTSCAPE-ID>")` with `entityId`, or `isNotNull(dt.smartscape.http_monitor_step)` for all | Keeps the classic step-level scope. See [Migrating step-level windows](#migrating-step-level-windows) |
 | `SYNTHETIC_TEST_STEP` | `matchesValue(dt.smartscape.browser_monitor_step, "<SMARTSCAPE-ID>")` with `entityId`, or `isNotNull(dt.smartscape.browser_monitor_step)` for all | Same as `HTTP_CHECK_STEP` |
 | `SYNTHETIC_LOCATION` | `isNotNull(dt.smartscape.synthetic_location)` for any, or `matchesValue(dt.smartscape.synthetic_location, "<SMARTSCAPE-ID>")` for one | Classic suppressed alerts for every monitor running from the location; gen3 only enriches |
-| `EXTERNAL_SYNTHETIC_TEST` | `isNotNull(dt.smartscape.ext_test)` for all, or `matchesValue(dt.smartscape.ext_test, "<EXT_TEST-ID>")` with `entityId` | 3rd-party monitor — migrate the integration first with [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md), then look up its `EXT_TEST` node **by name** (`smartscapeNodes "EXT_TEST" \| filter contains(name, "<monitor name>") \| fields id, name`). The node is new, keyed on the integration's `test.id`, so the classic ID does not resolve through `id_classic`. If the customer does not want to migrate the monitors first, use `matchesValue(dt.smartscape.ext_test, "*")` (Step 2) |
+| `EXTERNAL_SYNTHETIC_TEST` | `isNotNull(dt.smartscape.ext_test)` for all, or `matchesValue(dt.smartscape.ext_test, "<EXT_TEST-ID>")` with `entityId` | 3rd-party monitor — migrate the integration first with [`ext-monitors-migration.md`](../ext-monitors-migration/ext-monitors-migration.md), then look up its `EXT_TEST` node **by name** (`smartscapeNodes "EXT_TEST" \| filter contains(name, "<monitor name>") \| fields id, name`). The node is new, keyed on the integration's `test.id`, so the classic ID does not resolve through `id_classic`. If the customer does not want to migrate the monitors first, use `matchesValue(dt.smartscape.ext_test, "*")` (Step 2) |
 | `EXTERNAL_SYNTHETIC_TEST_STEP` | Parent external monitor: `matchesValue(dt.smartscape.ext_test, "<EXT_TEST-ID>")` | There is no Smartscape node for an external step. Step events carry the parent's `dt.smartscape.ext_test`, so the window covers the whole monitor. Flag the widening of coverage. Without a migrated integration, use the same `"*"` fallback |
 | `MULTIPROTOCOL_MONITOR` | `isNotNull(dt.smartscape.network_availability_monitor)` | |
-| `entityTags` | `matchesValue(primary_tags.<key>, "<value>")` | Only once Step 3 has put the primary tag on the monitors. Without primary tags, use `matchesValue(primary_tags.<key>, "*")` (Step 3). Several classic tags use ALL semantics — join them with `AND`, never as a set literal, which would match any of them and widen the window |
+| `entityTags` | `matchesValue(primary_tags.<key>, "<value>")` | Only once Step 3 has put the primary tag on the monitors. Use the key and value derived from the classic tag in Step 3. Without primary tags, use `matchesValue(primary_tags.<key>, "*")` (Step 3). Several classic tags use ALL semantics — join them with `AND`, never as a set literal, which would match any of them and widen the window |
 | `managementZones` | The `includes` criteria of the segment that the management-zone migration created for the zone | Blocked until that segment exists, unless the customer opts for the segment-reference fallback with `filter: "*"` (Step 2) |
 
 > **In the top-level `filter`, entity references belong in the Smartscape namespace (`dt.smartscape.*`), primary tags are addressed as `primary_tags.<key>`, and security context as `dt.security_context`.** The deprecated `dt.entity.*` namespace must not be used either.
@@ -196,7 +229,7 @@ Classic windows filtered by `HTTP_CHECK_STEP` or `SYNTHETIC_TEST_STEP` covered a
    fetch events, from: now()-7d | filter isNotNull(dt.smartscape.browser_monitor_step) | limit 10
    ```
 
-   If both probes return nothing, the step field does not match anything yet. Scope to the **parent** monitor instead: find it through the `belongs_to` relationship (see [`entity-synthetic.md`](../../platform/entity-queries/entity-synthetic.md)) and use `matchesValue(dt.smartscape.http_monitor, "<PARENT-ID>")` or `dt.smartscape.browser_monitor`. This **widens** coverage from one step to the whole monitor, so flag it to the customer.
+   If both probes return nothing, the step field does not match anything yet. Scope to the **parent** monitor instead: find it through the `belongs_to` relationship (see [`entity-synthetic.md`](../entity-synthetic/entity-synthetic.md)) and use `matchesValue(dt.smartscape.http_monitor, "<PARENT-ID>")` or `dt.smartscape.browser_monitor`. This **widens** coverage from one step to the whole monitor, so flag it to the customer.
 
 4. If the classic window also has `disableSyntheticMonitorExecution: true`, use the **parent monitor's** `id` in `disableSyntheticMonitorFilter`. Monitors are paused as a whole, so a step cannot be paused on its own (Step 6).
 
@@ -218,7 +251,7 @@ Set the start time and the duration of every migrated window like this:
 - **Calculate `duration` from the original classic times, before any date change.** Moving a past start date forward never changes the duration — do not measure from the new `earliestStart` or `once.date` to the classic end time.
 - **Check it before writing:** the gen3 duration must equal the classic window's length on the clock. A 1-hour classic window gives 60, not 1 day 1 hour.
 
-**Keep the classic start and end time exactly** — same wall-clock times, same timezone. Copy the classic `startTime` verbatim, derive `duration` from the classic `endTime - startTime`, and carry the timezone and `recurrenceRange` dates over unchanged. **A recurring window stays recurring**: use `type: time` with `recurring.time` set to `timeWindow.startTime`, and take `duration` from `timeWindow.endTime - timeWindow.startTime` — one occurrence, adding 1440 only when the subtraction is negative. The `recurrenceRange` dates become `earliestStart` / `until` and never feed the duration. Never clamp a duration to 10080; a recurring duration of 1440 or more means the wrong fields were used. Do not convert to UTC, round, or shift the start time. The one exception: if the classic start **date** is already in the past, replace only the date with the day after today, keep the start time, duration, and timezone, and tell the customer. See the general guide's [Schedule](classic-maintenance-windows.md#schedule) section for an example.
+**Keep the classic start and end time exactly** — same wall-clock times, same timezone. Copy the classic `startTime` verbatim, derive `duration` from the classic `endTime - startTime`, and carry the timezone and `recurrenceRange` dates over unchanged. **A recurring window stays recurring**: use `type: time` with `recurring.time` set to `timeWindow.startTime`, and take `duration` from `timeWindow.endTime - timeWindow.startTime` — one occurrence, adding 1440 only when the subtraction is negative. The `recurrenceRange` dates become `earliestStart` / `until` and never feed the duration. Never clamp a duration to 10080; a recurring duration of 1440 or more means the wrong fields were used. Do not convert to UTC, round, or shift the start time. The one exception: if the classic start **date** is already in the past, replace only the date with the day after today, keep the start time, duration, and timezone, and tell the customer. See the general guide's [Schedule](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#schedule) section for an example.
 
 | Property | Notes |
 |---|---|
@@ -230,7 +263,7 @@ Set the start time and the duration of every migrated window like this:
 | `schedule.timezone` | Carry over from the classic window |
 | `autoDelete` | **Defaults to `true`** — the configuration is deleted 30 days after its last execution. Set `false` explicitly on every migrated window that should persist |
 
-There is no `scheduleType` on the gen3 window — a classic `WEEKLY` or `MONTHLY` window cannot be expressed on the window itself. Create an Automation scheduling rule first (Automations → Scheduling Rules, or the Automation API), then reference its UUID in `recurring.rule`. Windows sharing a day pattern share one rule. See the general guide's [Schedule](classic-maintenance-windows.md#schedule) mapping for the full conversion, including the day-of-month 29–31 edge case. `dtctl` cannot read or create scheduling rules today.
+There is no `scheduleType` on the gen3 window — a classic `WEEKLY` or `MONTHLY` window cannot be expressed on the window itself. Create an Automation scheduling rule first (Automations → Scheduling Rules, or the Automation API), then reference its UUID in `recurring.rule`. Windows sharing a day pattern share one rule. See the general guide's [Schedule](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#schedule) mapping for the full conversion, including the day-of-month 29–31 edge case. `dtctl` cannot read or create scheduling rules today.
 
 ### Step 6: Decide on monitor execution
 
@@ -301,7 +334,7 @@ The gen3 schema is flat — do not adapt a classic payload. There is **no** `gen
 
 `maintenanceType` has no gen3 equivalent and needs none — it was a display label, not behaviour. `suppression` has no gen3 field at all: its intent moves to the workflow problem trigger in Step 10.
 
-Run the window's `filter` through the coverage probes in the general guide's [Validation](classic-maintenance-windows.md#validation) section — the synthetic-execution probe there selects every monitor type. Empty results across the probes mean the filter matches nothing; treat that as a failed migration for the window, because nothing will flag it after the write.
+Run the window's `filter` through the coverage probes in the general guide's [Validation](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#validation) section — the synthetic-execution probe there selects every monitor type. Empty results across the probes mean the filter matches nothing; treat that as a failed migration for the window, because nothing will flag it after the write.
 
 Present the proposed window to the customer and get confirmation before creating anything.
 
@@ -389,9 +422,9 @@ Skipping this leaves the customer receiving alerts during windows that were prev
 
 ### Step 11: Retire the classic windows
 
-Disable the classic entries by setting `enabled: false` — do not delete them, so rollback stays possible. In the UI they live under **Settings Classic > Maintenance windows > Monitoring, alerting and availability**. While any classic problem notification covered by these windows is still active, leave the classic entries enabled and report the remaining notifications as the blocker. Steps 10–11 of [`classic-maintenance-windows.md`](classic-maintenance-windows.md#instructions) cover both actions in full.
+Disable the classic entries by setting `enabled: false` — do not delete them, so rollback stays possible. In the UI they live under **Settings Classic > Maintenance windows > Monitoring, alerting and availability**. While any classic problem notification covered by these windows is still active, leave the classic entries enabled and report the remaining notifications as the blocker. Steps 10–11 of [`classic-maintenance-windows.md`](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md#instructions) cover both actions in full.
 
-Before closing out, tell the customer explicitly that problems are still created during maintenance and that synthetic monitors keep executing, because `objectScopes.syntheticMonitors` is not functional yet.
+Before closing out, tell the customer explicitly that problems are still created during maintenance and that synthetic monitors keep executing, because `objectScopes.syntheticMonitors` is not functional yet. Disabling synthetic monitor execution, disabling problem detection and suppressing alerting are not yet available in gen3 maintenance windows.
 
 ## Classic filter shapes
 
@@ -462,6 +495,6 @@ Use these to recognise each classic scope in the Step 1 output. Step 4 gives the
 
 ## References
 
-- [`classic-maintenance-windows.md`](classic-maintenance-windows.md) — Maintenance windows migration overview; parent reference for this guide
-- [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) — 3rd-party monitor migration from the v1 `ext/tests` API to Grail events ingest; prerequisite for windows scoped to `EXTERNAL_SYNTHETIC_TEST` / `EXTERNAL_SYNTHETIC_TEST_STEP`
-- [`entity-synthetic.md`](../../platform/entity-queries/entity-synthetic.md) — Synthetic entity ID formats and classic → Gen3 ID mappings; use when resolving classic synthetic IDs to the Smartscape IDs used in Gen3 `dt.smartscape.*` filters
+- [`classic-maintenance-windows.md`](../../infrastructure-observability/classic-maintenance-windows/classic-maintenance-windows.md) — Maintenance windows migration overview; parent reference for this guide
+- [`ext-monitors-migration.md`](../ext-monitors-migration/ext-monitors-migration.md) — 3rd-party monitor migration from the v1 `ext/tests` API to Grail events ingest; prerequisite for windows scoped to `EXTERNAL_SYNTHETIC_TEST` / `EXTERNAL_SYNTHETIC_TEST_STEP`
+- [`entity-synthetic.md`](../entity-synthetic/entity-synthetic.md) — Synthetic entity ID formats and classic → Gen3 ID mappings; use when resolving classic synthetic IDs to the Smartscape IDs used in Gen3 `dt.smartscape.*` filters

@@ -31,9 +31,11 @@ The following references in this skill are an offline summary of the SD scoped t
 - `validation-policy-and-reporting.md § Known Discrepancies` — documented acceptable deviations between SD and observed samples
 - `intake-and-constraints.md § Object Type Expectations` — `object.type` namespace expectations
 
-These can drift relative to the live SD between PRs. When in doubt, verify against the live SD (below).
+These can drift relative to the SD between PRs. When in doubt, verify against the SD repo source or the live SD (below).
 
 ## Live (Authoritative) Sources
+
+Authority order for field existence: **(1) SD repo source** (`source/fields/...` and `source/model/security_events/...` of the `semantic-dictionary` repo, when available) **> (2) live tenant `dt.semantic_dictionary.fields` table > (3) local references > (4) samples.** The tenant table can **lag** the repo (a tenant may lack newly merged fields such as `detection.analytic.*` or `finding.guidance`) — report that as **tenant SD drift**, not as an unknown field.
 
 - **Patterns + queryable tables** — load the `dt-dql-essentials` skill from `knowledge-base/dynatrace/skills/dt-dql-essentials/` and read its `references/semantic-dictionary.md` for the full documentation of the queryable tables, stability levels, and global namespaces.
 - **Human-facing docs** — https://docs.dynatrace.com/docs/semantic-dictionary/model/security-events.
@@ -45,7 +47,7 @@ The SD is queryable in Grail as two tables:
 | `dt.semantic_dictionary.fields` | Per-field: `name`, `type`, `stability` (`stable` / `experimental` / `deprecated`), `description`, `tags`, `unit`, `supported_values`, `examples`, `model_id` (null for global fields), `is_resource` |
 | `dt.semantic_dictionary.models` | Per data model: `name`, `display_name`, `description`, `data_object`, `fields[]`, `relationships[]`, `smartscape_node_name`, `smartscape_node_type`, `smartscape_id_inputs[]`, `classic_models[]` |
 
-These queries are read-only — always safe.
+These queries are read-only — always safe. Treat the tenant tables as authoritative only for what is deployed on that tenant; the repo source is authoritative for what the SD defines.
 
 ## DQL Patterns for Live SD Lookup
 
@@ -88,15 +90,16 @@ Applies to **both Workflow A** (suggesting target fields) **and Workflow B** (va
 | Vendor reports an unknown field that "feels SD-shaped" | namespace lookup + filter by `tags` | Detect SD additions since the local reference was updated |
 | `finding.type` / `object.type` value not documented in our local references | namespace lookup | These are vendor-extensible; live SD shows officially documented values |
 | Suspicious type/format mismatch (string vs number, etc.) | check `type` column | Use as source of truth for `validation-policy-and-reporting.md § Value and Type Checks` |
+| Field missing from the tenant table but defined in the SD repo source | repo `source/fields/...` / `source/model/security_events/...` lookup | **Tenant SD drift** — the field is valid; report the drift, do not flag the field as unknown or non-SD |
 | Cross-reference reuse of a field across data objects | `fetch dt.semantic_dictionary.models | filter in("<field.name>", fields)` | See where else (logs/spans/events) the field is used |
 
 ## Authority Rule
 
-When local references and the live SD disagree, **the live SD wins.** Note any drift in the validation report and flag a follow-up PR to update the local references.
+When local references and the SD disagree, **the SD wins** — SD repo source first (when available), then the live tenant table, then local references, then samples. Note any drift in the validation report and flag a follow-up PR to update the local references.
 
 This rule applies to:
 
-- Field existence (a field present in live SD but missing from local refs is **not** "unknown")
+- Field existence (a field present in the SD repo source or live SD but missing from local refs is **not** "unknown"; a field present in the repo source but missing from the tenant table is **tenant SD drift**)
 - Field type (live SD `type` is authoritative for type-check rules)
 - Enum values (live SD `supported_values` is authoritative)
 - Stability classification (a field listed as `deprecated` in live SD should not be proposed for new mappings even if local refs still show it)
@@ -171,7 +174,7 @@ The RVA/SPM internal event types are NOT accessible via `get-security-events-sum
 | `finding.title` | string | Human-readable description — required |
 | `finding.time.created` | timestamp | Detection occurrence timestamp — when the finding was detected in the current scan/analysis run. Map from the vendor's `last_updated`, `updateDate`, `updated_at`, `last_seen`, or scan date. Do **not** map from `creationDate`, `created_at`, or `first_seen_at` — those are set once on initial creation and are not updated on subsequent scan runs. Required. |
 | `finding.type` | string | Sub-classification — required (but not always meaningful) |
-| `dt.security.risk.level` | string | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `NONE`, `NOT_AVAILABLE` — required |
+| `dt.security.risk.level` | string | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `NONE`, `NOT_AVAILABLE` — required on the final event (OpenPipeline auto-maps it from `finding.severity` at ingest, so a theoretical mapping may omit it; see `validation-policy-and-reporting.md` § Risk Fields and Auto-Mapping) |
 | `object.id` | string | ID of the affected object — required |
 | `object.name` | string | Name of the affected object |
 | `object.type` | string | Type: `PROCESS_GROUP`, `CONTAINER`, `K8S_POD`, `AwsEc2Instance`, `AwsEksCluster`, etc. |
@@ -252,20 +255,30 @@ These fields exist on external vulnerability findings accessible via `get-securi
 
 ---
 
-## Rule Identity Namespace (`rule.*`) — canonical home
+## Rule Identity Namespace
 
-The generic `rule.*` namespace is the **canonical home for rule identity and provenance across ALL security events** — detection findings, external compliance findings, SPM (internal) compliance findings, and WAF/firewall/IDS log records alike. It correlates an event with the detection logic or policy rule that triggered it.
+Rule/analytic identity depends on the event class. The generic `rule.*` namespace (`rule.id`, `rule.name`, `rule.description`, `rule.type`) is **not defined in the SD** — do not propose it.
 
-| Field | Type | Notes |
-|-------|------|-------|
-| `rule.id` | string | Unique identifier of the rule that generated the event. Examples: `RULE-98765`, `30164`, `CIS-66577`. |
-| `rule.name` | string | Name of the rule that generated the event. **This is the canonical rule-name field — use `rule.name`, not `rule.title`.** Examples: `Cross-platform Credential Stuffing Attempt`, `SQL injection detection`, `4.1.2 Minimize access to secrets`. |
-| `rule.description` | string | Full description of the rule. |
-| `rule.type` | string | Vendor-reported rule-evaluation type. Examples: `Correlation`, `Anomaly`, `Custom`, `Threshold`, `Behavioral`. |
+### Detection findings — `detection.analytic.*`
 
-**Stability / status:** proposed SD namespace, **experimental** — aligned to OTel `security_rule.*`, OCSF `rule`, and ECS `rule.*` (`security_rule.name`/OCSF `name`/ECS `rule.name` → `rule.name`; OCSF `uid`/ECS `rule.id` → `rule.id`; `desc`/`description` → `rule.description`; OCSF `type` → `rule.type`). `rule.name` is not yet emitted in runtime data (the legacy `rule.title` and `compliance.rule.title` are). When suggesting mappings (Workflow A), target `rule.name`. When validating ingested/live events (Workflow B), the legacy `rule.title` (detections/external) and `compliance.rule.title` (SPM) are still present in current data — accept them, but recommend migration to `rule.name`. Verify current stability via the live SD before relying on it (see § DQL Patterns for Live SD Lookup in this file).
+The SD canonical rule/analytic identity for detection findings is `detection.analytic.{id,name,type,category,version,description}` (added SD 1.349.0, **experimental**). They live in a universal group of the detection finding model: present for **native and ingested** findings. For ingested findings they carry the **vendor's rule/check/policy id and name**.
 
-**Migration:** compliance rule identity converges on this namespace — `compliance.rule.id` → `rule.id`, `compliance.rule.title` → `rule.name`. The remaining `compliance.*` fields (`compliance.rule.severity.*`, `compliance.result.*`, `compliance.standard.*`) have no `rule.*` equivalent in the proposal and stay compliance-namespaced.
+| Field | Notes |
+|-------|-------|
+| `detection.analytic.id` | Vendor rule/policy/check id |
+| `detection.analytic.name` | Vendor rule/policy/check name |
+| `detection.analytic.description` | Optional; vendor rule/policy description |
+| `detection.analytic.type` | Enum: `Rule` \| `Behavioral` \| `Statistical` \| `Learning (ML/DL)` \| `Fingerprinting` \| `Tagging`. `Rule` = explicit authored query/signature/correlation logic; `Behavioral` = behavior/anomaly policies without explicit rule; `Learning (ML/DL)` = documented ML detections |
+| `detection.analytic.category` | Free-form (e.g. `DQL`, `AWS::Config::ConfigRule`); omit if the source has no named rule language/framework |
+| `detection.analytic.version` | Optional |
+
+Mapping notes for ingested vendors: vendor rule/policy id + name + description → `detection.analytic.id` / `.name` / `.description`; vendor policy type → `detection.analytic.type` (e.g. anomaly → `Behavioral`; config/rule → `Rule`). WAF/SIEM/IDS-style detections use the same `detection.analytic.*` fields — there is no generic `rule.*` home for them.
+
+`detection.*` (`detection.id`, `.name`, `.description`, `.owner.id`) is **only** for native, user-configured Dynatrace detections — do not use it for ingested vendor findings. Scope of `detection.analytic.*`: detection findings, detection scan events and detection settings — **not** compliance or vulnerability events.
+
+### Compliance findings
+
+The SD defines `compliance.rule.id` / `compliance.rule.title` (experimental), but only native SPM fills them. External compliance samples (AWS Security Hub, Defender for Cloud) and Prisma use `compliance.control` (plus `compliance.policy` for Defender). For external compliance, rule identity via `compliance.rule.*` is **optional / recommended**, not required. See § Compliance-Specific Fields.
 
 ---
 
@@ -273,32 +286,30 @@ The generic `rule.*` namespace is the **canonical home for rule identity and pro
 
 ### External compliance integrations
 
-External (non-DT) compliance integrations use the generic `rule.*` namespace (see [Rule Identity Namespace](#rule-identity-namespace-rule--canonical-home) above) and `finding.*` for result status — **not** `compliance.result.*` (SPM-only).
+External (non-DT) compliance integrations identify the rule via `compliance.control` (plus `compliance.policy` for Defender for Cloud) — **not** `compliance.result.*` (SPM-only). `compliance.rule.id` / `compliance.rule.title` are SD-defined (experimental) but filled only by native SPM; for external integrations they are optional / recommended. See [Rule Identity Namespace](#rule-identity-namespace).
 
 | Field | Notes |
 |-------|-------|
-| `rule.id` | Stable rule identifier (see canonical `rule.*` block) |
-| `rule.name` | Rule name — **use `rule.name`, not `rule.title`** (canonical rule-identity field) |
-| `rule.description` | Full rule description |
-| `rule.type` | Optional rule category or type |
-| `finding.severity` | Vendor severity string; drives `dt.security.risk.level` auto-mapping |
-| `finding.result` | Per-finding PASS/FAIL/MANUAL result status |
-| `finding.status` | Workflow state (OPEN/RESOLVED) |
-| `compliance.control` | Vendor rule short-ID or control ref (cross-integration extension) |
-| `compliance.standards` | Array of framework names (cross-integration extension) |
-| `compliance.requirements` | Array of requirement refs (cross-integration extension) |
-| `compliance.status` | Legacy/parallel status field; acceptable |
+| `compliance.control` | Vendor rule short-ID or control ref (AWS Security Hub, Defender for Cloud and Prisma samples) |
+| `compliance.policy` | Policy reference (Defender for Cloud) |
+| `compliance.rule.id` / `compliance.rule.title` | SD-defined, experimental; optional / recommended for external integrations (native SPM fills them) |
+| `compliance.status` | **Non-SD extension.** Compliance outcome (PASS/FAIL/…) goes here |
+| `finding.severity` | Vendor's **original** severity (any case, not enum-bound); drives `dt.security.risk.level` auto-mapping. Vendor `informational` → risk level `NONE` / score 0 is acceptable |
+| `finding.guidance` / `finding.action` | SD-defined (`signal_fields/finding.yaml`); remediation guidance / recommended action |
+| `compliance.standards` | Array of framework names (extension) |
+| `compliance.requirements` | Array of requirement refs (extension) |
+| `finding.result` / `finding.status` | **Non-SD extensions**, not used by any sample — do not propose; put the compliance outcome in `compliance.status` |
 
 ### Dynatrace SPM (internal compliance)
 
-SPM events use `compliance.result.*` and `compliance.standard.*` (SPM-only — do not use in external integration mappings) plus the generic `rule.*` namespace for rule identity. **Rule identity is migrating off `compliance.rule.id` / `compliance.rule.title` onto the generic `rule.id` / `rule.name`** (see [Rule Identity Namespace](#rule-identity-namespace-rule--canonical-home)). `compliance.rule.severity.*` has no `rule.*` equivalent and stays compliance-namespaced.
+SPM events use `compliance.result.*` and `compliance.standard.*` (SPM-only — do not use in external integration mappings) plus `compliance.rule.*` for rule identity (SD-defined, experimental; only native SPM fills them).
 
 | Field | Notes |
 |-------|-------|
 | `compliance.result.status.level` | `"FAILED"`, `"PASSED"`, `"MANUAL"`, `"NOT_RELEVANT"` — SPM only |
-| `rule.id` ← `compliance.rule.id` | Rule identity; migrating to generic `rule.id`. `compliance.rule.id` still seen in current runtime data |
-| `rule.name` ← `compliance.rule.title` | Rule name; migrating to generic `rule.name`. `compliance.rule.title` still seen in current runtime data |
-| `compliance.rule.severity.level` | SPM only; no `rule.*` equivalent — stays compliance-namespaced |
+| `compliance.rule.id` | Rule identity |
+| `compliance.rule.title` | Rule name |
+| `compliance.rule.severity.level` | SPM only |
 | `compliance.result.description` / `.object.*` / `.status.score` | SPM only |
 | `compliance.standard.name` / `.short_name` / `.url` | SPM only |
 
@@ -364,12 +375,12 @@ Always separate `MUTED` vs `NOT_MUTED` in counts when asked about open vulnerabi
 Only via `get-dynatrace-compliance-findings`. These are computed fields from the tool's aggregation
 pipeline (summarize by compliance.rule.id + join with COMPLIANCE_SCAN_COMPLETED).
 
-> **Field names below reflect the tool's _current_ output.** Rule identity is migrating to the generic `rule.*` namespace (`compliance.rule.id` → `rule.id`, `compliance.rule.title` → `rule.name`; see [Rule Identity Namespace](#rule-identity-namespace-rule--canonical-home)), but `get-dynatrace-compliance-findings` and the underlying runtime data still emit the `compliance.rule.*` names today. Do not rewrite live DQL to `rule.*` until the runtime emits it.
+> **Field names below reflect the tool's current output** (`compliance.rule.*` is the SD-defined rule identity for native SPM).
 
 | Field | Notes |
 |-------|-------|
-| `compliance.rule.id` | Unique rule ID, e.g. `"CIS-66577"` — migrating to `rule.id` |
-| `compliance.rule.title` | Human-readable rule name — migrating to `rule.name` |
+| `compliance.rule.id` | Unique rule ID, e.g. `"CIS-66577"` |
+| `compliance.rule.title` | Human-readable rule name |
 | `compliance.rule.severity.level` | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` |
 | `compliance.standard.name` | Full standard name, e.g. `"CIS Kubernetes Benchmark"` |
 | `compliance.standard.short_name` | Abbreviated, e.g. `"CIS"`, `"DORA"`, `"NIST"`, `"STIG"`, `"PCI"` |

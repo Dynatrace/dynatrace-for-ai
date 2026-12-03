@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import metric_report
-from .processor import Unsupported, build_processor, target_metric_key
+from .processor import Unsupported, build_prerequisite, build_processor, target_metric_key
 
 PROCESSOR_DIR = "processors"
 
@@ -296,6 +296,10 @@ def assess_metric(
     record["target_metric_key"] = target_metric_key(classic_key)
     record["processor_file"] = f"{PROCESSOR_DIR}/{record['target_metric_key']}.json"
     record["processor"] = processor
+    prerequisite = build_prerequisite(definition, processor)
+    if prerequisite:
+        record["prerequisite_file"] = f"{PROCESSOR_DIR}/{record['target_metric_key']}.prerequisite.json"
+        record["prerequisite_processor"] = prerequisite
     # extend, not assign: a note added earlier — "not enabled for Grail" — must survive.
     record["notes"].extend(notes)
     record["inexact"] = inexact
@@ -446,7 +450,9 @@ def decisions(records: list[dict[str, Any]]) -> list[str]:
     out.append(
         "**Where to put the processors is your decision.** Each one below is a single metric "
         "extraction processor, and nothing more: it is not attached to a pipeline, a pipeline "
-        "group or a routing rule. Which pipeline a given service\'s spans go through depends on "
+        "group or a routing rule. A CPU time metric also has a companion `.prerequisite` "
+        "processor, which must sit before it in the same pipeline. Which pipeline a given "
+        "service\'s spans go through depends on "
         "how this environment is set up, so add each processor where those spans are handled."
     )
     return out
@@ -471,4 +477,9 @@ def write_processors(output_dir: Path, records: list[dict[str, Any]]) -> int:
         path = directory / f"{record['target_metric_key']}.json"
         path.write_text(json.dumps(processor, indent=2) + "\n", encoding="utf-8")
         written += 1
+        prerequisite = record.get("prerequisite_processor")
+        if prerequisite:
+            companion = directory / f"{record['target_metric_key']}.prerequisite.json"
+            companion.write_text(json.dumps(prerequisite, indent=2) + "\n", encoding="utf-8")
+            written += 1
     return written

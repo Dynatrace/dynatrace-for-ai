@@ -11,12 +11,13 @@ Request throughput over time, broken down by one-minute buckets. Use this to det
 ```dql
 fetch spans, from: now()-1h
 | filter isNotNull(gen_ai.request.model)
-| summarize requests = count(), by: {bin(start_time, 1m)}
+| summarize requests = count(), by: {time = bin(start_time, 1m)}
+| sort time asc
 ```
 
 **How to read it:** Each row is one minute. `requests` is the number of GenAI span invocations in that bucket. A sustained drop to zero means no spans are being ingested — check instrumentation or the agent pipeline. A sudden spike may indicate a load test or runaway retry loop.
 
-**Tip:** Replace `from: now()-1h` with `from: now()-7d` to see weekly patterns. Add `by: {bin(start_time, 1m), gen_ai.request.model}` to break out traffic per model.
+**Tip:** Replace `from: now()-1h` with `from: now()-7d` and `1m` with `1h` to see weekly patterns. Add `by: {time = bin(start_time, 1m), gen_ai.request.model}` to break out traffic per model. Always name the bin and sort on that name: after `summarize`, `start_time` no longer exists.
 
 **Saturation note:** This per-minute request count *is* the requests-per-minute (RPM) dimension of provider rate limiting. An agent that issues many small tool calls can exhaust RPM long before it approaches the token (TPM) limit, so read this signal alongside Token Throughput below — either dimension can trigger a 429.
 
@@ -66,7 +67,8 @@ fetch spans, from: now()-1h
     total_tpm = sum(coalesce(gen_ai.usage.input_tokens, 0)) + sum(coalesce(gen_ai.usage.output_tokens, 0)),
     input_tpm = sum(coalesce(gen_ai.usage.input_tokens, 0)),
     output_tpm = sum(coalesce(gen_ai.usage.output_tokens, 0)),
-    by: {bin(start_time, 1m)}
+    by: {time = bin(start_time, 1m)}
+| sort time asc
 ```
 
 **How to read it:** `total_tpm` is the combined input + output token volume per minute — the figure to compare against the provider's TPM limit. `input_tpm` and `output_tpm` show where the volume comes from; a high `input_tpm` share points at oversized prompts or context rather than long generations. Correlate `total_tpm` spikes with P95 latency increases in the Latency query — if throughput and latency rise together, the backend is approaching saturation. To isolate a specific provider or model, add `gen_ai.provider.name` or `gen_ai.request.model` to the `by:` clause; rate limits are enforced per provider/model tier, so saturation must be read at that granularity, not just in aggregate.

@@ -108,3 +108,26 @@ def _validate_analyzer(value, schema, analyzer_types, where):
     for unknown in sorted(set(supplied) - expected):
         problems.append(f"{where}: {property_name} has unknown field '{unknown}'")
     return problems
+
+
+def reject_multi_frontend_objects(objects):
+    """Return a list of problems for any object targeting more than one frontend.
+
+    Unlike validate_health_objects, this is not a schema rule — the schema's `frontends`
+    array accepts up to 100 ids syntactically, even though a shared object alerting for
+    multiple frontends at once isn't actually supported in 3rd gen. This migrator always
+    creates one object per app/frontend (see make_health_object in translate.py for why).
+    This check exists purely to catch a future regression that batches frontends
+    together, which the schema itself would happily accept and so wouldn't be caught by
+    validate_health_objects at all.
+    """
+    problems = []
+    for obj in objects:
+        frontends = obj.get("value", {}).get("frontends") or []
+        if len(frontends) > 1:
+            problems.append(
+                f"{_describe(obj)}: targets {len(frontends)} frontends in one object "
+                f"({', '.join(frontends)}) — this migrator must create one object per "
+                f"frontend, never a shared/batched object"
+            )
+    return problems

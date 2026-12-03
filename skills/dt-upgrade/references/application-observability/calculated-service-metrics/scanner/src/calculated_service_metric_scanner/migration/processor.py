@@ -575,6 +575,35 @@ def target_metric_key(classic_key: str) -> str:
     return "migrated." + classic_key.removeprefix("calc:")
 
 
+CPU_TIME_US_FIELD = "c2t_cpu_time_us"
+
+
+def needs_cpu_conversion(definition: dict) -> bool:
+    """Classic CPU_TIME is in microseconds; ``span.timing.cpu`` is in nanoseconds."""
+    return (
+        (definition.get("metricDefinition") or {}).get("metric") == "CPU_TIME"
+        and definition.get("unit") == "MICRO_SECOND"
+    )
+
+
+def build_prerequisite(definition: dict, processor: dict) -> dict | None:
+    """The DQL processor that must run before ``processor``, or ``None`` if none is needed.
+
+    It fills ``CPU_TIME_US_FIELD`` on the spans the metric matches, so the extraction reads
+    microseconds like the classic metric.
+    """
+    if not needs_cpu_conversion(definition):
+        return None
+    return {
+        "id": f"{processor['id']}.prerequisite",
+        "type": "dql",
+        "enabled": processor["enabled"],
+        "description": f"Converts span.timing.cpu (ns) to microseconds for {processor['id']}",
+        "matcher": processor["matcher"],
+        "dql": {"script": f"fieldsAdd {CPU_TIME_US_FIELD} = span.timing.cpu / 1000"},
+    }
+
+
 def build_processor(definition: dict) -> tuple[dict, list[str], list[str]]:
     """``(processor, notes, inexact)`` for one classic definition.
 
@@ -629,7 +658,17 @@ def build_processor(definition: dict) -> tuple[dict, list[str], list[str]]:
         "aggregation": "enabled",
         **extra,
     }
-    if definition.get("unit") == "MICRO_SECOND":
+    if needs_cpu_conversion(definition):
+        # The metric extraction cannot divide, so it reads a field a preceding processor fills.
+        attributes["field"] = dql_field(CPU_TIME_US_FIELD)
+        notes.append(
+            "Classic reports this metric in microseconds, but the span field `span.timing.cpu` "
+            "is in nanoseconds. The generator therefore reads the converted field "
+            f"`{CPU_TIME_US_FIELD}`, which the companion processor `{key}.prerequisite` fills "
+            "with `span.timing.cpu / 1000`. Put that companion in the same pipeline, before this "
+            "processor; without it the metric is empty. Seen on a live tenant before the "
+            "conversion: per-service ratio of exactly 1000, and 1.0 after it.")
+    elif definition.get("unit") == "MICRO_SECOND":
         notes.append(
             "Classic reports this metric in microseconds. The migrated metric reports the same "
             "scale, so a dashboard or alert that switches to the new key does not need its "

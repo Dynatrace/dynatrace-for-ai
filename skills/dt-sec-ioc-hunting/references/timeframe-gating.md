@@ -19,8 +19,9 @@ when to widen on empty results.
 |---|---|---|
 | `fetch logs` | `from:now()-30m` | Matches DT UI default. Use `matchesPhrase(content, "<ioc>")` as the unscoped prefilter; raw `contains(content, ...)` across all logs may hit Grail's 10-second limit. |
 | `fetch spans` | `from:now()-30m` | Matches DT UI default. High volume; root-span fan-out. Even 1h can exceed read limits. |
-| `security.events` detections | `from:now()-2h` | Hunt leg 3 via `hunt-security-events.md`; field semantics and drill-down owned by `dt-sec-insights` (zero rows: widen automatically to 24h, no approval; beyond 24h needs approval) |
+| `security.events` detections | `from:now()-2h` | Hunt leg 3 via `hunt-security-events.md`; field semantics and drill-down owned by `dt-sec-insights` (low-volume: zero rows widen automatically to 24h; wider, such as 7d, or a window tied to the hunt is fine without approval, state it) |
 | `security.events` RVA vulnerabilities | `from:now()-30m` | Snapshot window; never widen it. Zero rows is a valid no-exposure result for Dynatrace RVA findings |
+| `security.events` third-party `VULNERABILITY_FINDING` (CVE step) | `from:now()-24h` | One-shot events re-reported per scan, not a snapshot; run together with the RVA row above. Never 7d: it multiplies the scanned volume. Beyond 24h needs approval |
 
 ## Event-Anchored Hunts
 

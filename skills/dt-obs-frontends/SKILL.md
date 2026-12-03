@@ -1,6 +1,6 @@
 ---
 name: dt-obs-frontends
-description: Real User Monitoring (RUM) on Dynatrace — web and mobile frontends. Core Web Vitals, user sessions, page performance, mobile crashes, frontend errors, and frontend-backend linking. Query via `user.events`, `user.sessions`, and `dt.frontend.*` metrics. Does NOT cover synthetic monitoring (HTTP/browser/network checks) — that's a separate domain.
+description: Real User Monitoring (RUM) on Dynatrace — web and mobile frontends. Core Web Vitals, user sessions, page performance, frontend-backend linking, and frontend error analysis — exceptions and stack traces, failed requests (HTTP errors, CORS, timeouts), mobile crashes and ANR, CSP violations, and reported errors (`error.type`). Query via `user.events`, `user.sessions`, and `dt.frontend.*` metrics. Does NOT cover synthetic monitoring (HTTP/browser/network checks), backend service errors, or log errors — those are separate domains.
 license: Apache-2.0
 ---
 
@@ -115,16 +115,25 @@ Each workflow maps to one or more references. Load the reference when you start 
 |----------|-----------|
 | Event characteristics — types, filters, event_type derivation | [references/characteristics.md](references/characteristics.md) |
 | Web Vitals (LCP, FCP, FID, INP, CLS) | [references/web-vitals.md](references/web-vitals.md) |
+| Percentile accuracy on duration fields — identical or off percentiles, `double` conversion workaround | [references/percentile-accuracy.md](references/percentile-accuracy.md) |
 | Session, bounce, engagement analysis | [references/user-sessions.md](references/user-sessions.md) |
 | User actions — interaction lifecycle, completion reasons, timeouts | [references/user-actions.md](references/user-actions.md) |
-| Errors, exceptions, failed requests | [references/error-tracking.md](references/error-tracking.md) |
-| Frontend-backend linking — mechanisms, trace coverage, `frontend.link` | [references/frontend-backend-linking.md](references/frontend-backend-linking.md) |
+| Errors, exceptions, failed requests — `error.type` values and which reference covers each | [references/error-tracking.md](references/error-tracking.md) |
+| Frontend-backend linking — mechanisms, trace coverage, `frontend.link`, user action → backend spans | [references/frontend-backend-linking.md](references/frontend-backend-linking.md) |
 | CSP violations — security policy enforcement and blocked resources | [references/csp-violations.md](references/csp-violations.md) |
 | Mobile app starts, crashes, ANR, native signals | [references/mobile-monitoring.md](references/mobile-monitoring.md) |
 | Request latency, long tasks, JS profiling, geo performance | [references/web-performance-analysis.md](references/web-performance-analysis.md) |
 | Visibility changes — tab switching, background time, engagement quality | [references/visibility-changes.md](references/visibility-changes.md) |
 | Slow page load — backend vs render vs network vs JS triage | [references/slow-page-load-playbook.md](references/slow-page-load-playbook.md) |
 | Diagnosing zero results, anomalies, ambiguous data | [references/troubleshooting.md](references/troubleshooting.md) |
+
+**Error investigations — start from `error.type`** (values: `exception`, `request`, `crash`, `anr`, `csp`, `reported`):
+
+| `error.type` | Read |
+|--------------|------|
+| `exception`, `request`, `reported` | [references/error-tracking.md](references/error-tracking.md); for a failed request's backend trace, also [references/frontend-backend-linking.md](references/frontend-backend-linking.md) |
+| `crash`, `anr` | [references/mobile-monitoring.md](references/mobile-monitoring.md) |
+| `csp` | [references/csp-violations.md](references/csp-violations.md) |
 
 ## Performance Thresholds (quick reference)
 

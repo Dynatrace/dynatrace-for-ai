@@ -27,7 +27,7 @@ Triggered when the user provides only raw vendor API payloads (no mapping draft 
 Map vendor fields to semantic targets following the priority order in
 [Shared: Semantic Field Priority Order](#shared-semantic-field-priority-order).
 
-When proposing a target field that is **not already documented** in our local references, verify it against the live SD before committing — see [Shared: Verifying Against the Live Semantic Dictionary](#shared-verifying-against-the-live-semantic-dictionary). This prevents proposing non-existent or deprecated fields and ensures `supported_values` for enum-typed targets are correct.
+When proposing a target field that is **not already documented** in our local references, verify it against the SD repo source (when available) or the live SD before committing — see [Shared: Verifying Against the Live Semantic Dictionary](#shared-verifying-against-the-live-semantic-dictionary). This prevents proposing non-existent or deprecated fields and ensures `supported_values` for enum-typed targets are correct.
 
 Every value you put in the **Transform** column must be implementable as an **OpenPipeline processor** at ingest — OpenPipeline runs a restricted DQL subset, not full Grail query DQL. Do not propose transforms that rely on unavailable constructs (most notably `jsonPath()` for nested-JSON extraction).
 
@@ -86,7 +86,7 @@ Triggered when the user provides an existing mapping (JSON output or mapping tab
 Run every rule in [validation-policy-and-reporting.md](validation-policy-and-reporting.md) against the provided mapping.
 Record outcome per rule: pass / fail / warning.
 
-For any unknown field, ambiguous enum value, type mismatch, or namespace question that the local references do not unambiguously resolve, verify against the live SD — see [Shared: Verifying Against the Live Semantic Dictionary](#shared-verifying-against-the-live-semantic-dictionary). The live SD is authoritative when local references and SD disagree.
+For any unknown field, ambiguous enum value, type mismatch, or namespace question that the local references do not unambiguously resolve, verify against the live SD — see [Shared: Verifying Against the Live Semantic Dictionary](#shared-verifying-against-the-live-semantic-dictionary). The SD is authoritative when local references and SD disagree (repo source > live tenant table > local references > samples); a field defined in the repo but missing from the tenant table is **tenant SD drift**, not unknown.
 
 ### B.2a Backfill Missing Fields From Original Payload
 
@@ -143,7 +143,7 @@ If user requests real-environment validation:
 3. Run the query pack in `runtime-validation.md`.
 4. Attach runtime result summary to the final validation output:
    - findings present
-   - scans present (warning if absent when expected)
+   - scans present (warning if absent when expected; if the vendor provides no scan/assessment event and a virtual scan is not trivial, absence is info/warn with owner confirmation, not a failure)
    - orphan findings without scans (warning when non-zero)
    - scan reference coverage on findings (warning when missing)
    - risk-level validity
@@ -158,7 +158,7 @@ If user requests real-environment validation:
 
 ## Shared: Verifying Against the Live Semantic Dictionary
 
-When the local references don't unambiguously resolve a field, enum, type, or namespace question, verify against the live SD. See `semantic-reference.md § Semantic Dictionary` in this skill's references for the canonical guidance: queryable Grail tables (`dt.semantic_dictionary.fields`, `dt.semantic_dictionary.models`), DQL patterns, when-to-query decision matrix, and the authority rule (live SD wins on disagreement).
+When the local references don't unambiguously resolve a field, enum, type, or namespace question, verify against the live SD. See `semantic-reference.md § Semantic Dictionary` in this skill's references for the canonical guidance: queryable Grail tables (`dt.semantic_dictionary.fields`, `dt.semantic_dictionary.models`), DQL patterns, when-to-query decision matrix, and the authority rule (SD repo source > live tenant table > local references > samples; tenant lag = tenant SD drift).
 
 ---
 
@@ -171,7 +171,7 @@ Map vendor fields to semantic targets in this order:
 3. **Risk**: `dt.security.risk.level`, `dt.security.risk.score`
 4. **Object core**: `object.id`, `object.name`, `object.type`
 5. **Product/provider**: `product.vendor`, `product.name`
-6. **Scan reference** (V/C only): `scan.id`, `scan.name`
+6. **Scan reference** (V/C only, when the vendor provides a scan/assessment event): `scan.id`, `scan.name`
 7. **Type-specific namespaces** (per `object.type` and `finding.type` rules):
    - `artifact.*` for CODE_ARTIFACT
    - `container_image.*` for CONTAINER_IMAGE
@@ -182,7 +182,7 @@ Map vendor fields to semantic targets in this order:
    - `vulnerability.references.cve`, `vulnerability.cvss.base_score`, `vulnerability.exploit.status`
    - `vulnerability.cvss.version` as number-only version token (`3.1`, `4.0`)
    - `vulnerability.remediation.fix_versions` (array of versions; omit when empty)
-   - `actor.ips`, `rule.id`, `rule.name` (detections; use `rule.name`, not `rule.title`)
+   - `actor.ips`, `detection.analytic.id`, `detection.analytic.name` (+ `detection.analytic.type` / `.description`) for detections — vendor rule/policy identity; `detection.*` is for native Dynatrace detections only. For external compliance: `compliance.control` (+ optional `compliance.rule.id` / `.title`)
    - Vendor-namespaced extensions (e.g. `snyk.*`, `github.*`) — may carry the same value as an SD-canonical field when the SD field is simultaneously populated, serving as a familiar query alias for users accustomed to vendor naming. Apply the *Vendor Namespace Duplication Check* from [validation-policy-and-reporting.md](validation-policy-and-reporting.md) to detect the only actionable case: the SD field is empty while the vendor field carries the value.
 
 ---

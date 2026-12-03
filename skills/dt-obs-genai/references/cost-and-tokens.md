@@ -51,12 +51,13 @@ Total token consumption over time in 5-minute buckets. Use this to detect sudden
 ```dql
 fetch spans, from: now()-24h
 | filter isNotNull(gen_ai.usage.input_tokens) or isNotNull(gen_ai.usage.output_tokens)
-| summarize tokens = sum(gen_ai.usage.input_tokens) + sum(gen_ai.usage.output_tokens), by: {bin(start_time, 5m)}
+| summarize tokens = sum(gen_ai.usage.input_tokens) + sum(gen_ai.usage.output_tokens), by: {time = bin(start_time, 5m)}
+| sort time asc
 ```
 
 **How to read it:** Each row is a 5-minute window. A sustained increase in `tokens` indicates growing load; a sharp isolated spike often points to a single large request or a batch job. Correlate spikes in token consumption with the error-rate and latency queries in `golden-signals.md` and `llm-signals.md` — simultaneous token and error spikes may indicate rate-limit-induced retries inflating prompt counts.
 
-**Note on time bucketing:** `start_time` is used here because `timestamp` is null for GenAI spans. `bin(start_time, 5m)` produces correctly ordered 5-minute buckets. Change `5m` to `1h` for a longer-range trend view.
+**Note on time bucketing:** `start_time` is used here because `timestamp` is null for GenAI spans. Name the bin (`time = bin(start_time, 5m)`) and sort on that name: after `summarize`, `start_time` no longer exists, so `sort start_time` fails. Change `5m` to `1h` for a longer-range trend view or when you add more `by:` dimensions.
 
 **Tip:** Add `gen_ai.request.model` to the `by:` clause to break the time series down by model. Add `gen_ai.provider.name` to see whether a spike is isolated to one provider.
 

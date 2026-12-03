@@ -282,9 +282,9 @@ If `@react-navigation/native` is **not** present: inform the user that automatic
 
 Ask the user: **"Do you want to enable Session Replay?"** If they already said so, or `@dynatrace/react-native-session-replay` is already in `package.json`, treat it as yes. On no, continue to Step 10.
 
-Read `references/session-replay.md` for the Grail flags, plugin version check, package install, Android config flag, `SessionReplay.configure(...)` call, masking, and console capability. Remember the answer — Step 10 needs it.
+Read `references/session-replay.md` for the Grail flags, plugin version check, package install, Android config flag, the `screenRecordOptedIn` requirement, masking, and console capability. Remember the answer — Step 10 needs it.
 
-**Session Replay requires `userOptIn: true`:** the Android Gradle plugin fails the build if `sessionReplay.enabled true` is set without it. If the user chose Session Replay while `userOptIn` is `false`, `references/session-replay.md` (section 4) covers switching it on with the user's consent — Step 10 then becomes required.
+**Session Replay requires `userOptIn: true` and `screenRecordOptedIn: true`** (omitted or `false` means no recording; never add `SessionReplay.configure(...)` — it is deprecated and has no effect, and an existing call must be removed, see `references/user-opt-in.md`). The Android Gradle plugin also fails the build if `sessionReplay.enabled true` is set without `userOptIn`. If the user chose Session Replay while `userOptIn` is `false`, `references/session-replay.md` (section 4) covers switching it on with the user's consent — Step 10 then becomes required.
 
 ## Step 10 — Privacy options call (only if `userOptIn: true`)
 
@@ -310,7 +310,7 @@ Confirm to the user what is active:
 
 - Privacy mode: [userOptIn: true — consent call added / opt-out (SDK default)]
 - Navigation tracking: [react.navigation.enabled: true / manual via Dynatrace.startView()]
-- Session Replay: [package added, `SessionReplay.configure(...)` added, Android `sessionReplay.enabled true` set, console capability confirmed, masking level chosen, screenRecordOptedIn set if opt-in / not enabled]
+- Session Replay: [package added, Android `sessionReplay.enabled true` set, console capability confirmed, masking level chosen, `screenRecordOptedIn: true` set in the privacy call, any existing `SessionReplay.configure(...)` removed / not enabled]
 
 ## Step 12 — Verification
 
@@ -320,7 +320,7 @@ Read `references/verification.md` and show the user the verification checklist. 
 
 - `references/config-js.md` — Full `dynatrace.config.js` template with userOptIn, Session Replay and manual-startup conditional blocks
 - `references/user-opt-in.md` — `applyUserPrivacyOptions` guidance, `DataCollectionLevel` options, Session Replay consent, placement options
-- `references/session-replay.md` — Session Replay setup: Grail flags, plugin version, package, Android flag, `configure`, masking, console capability
+- `references/session-replay.md` — Session Replay setup: Grail flags, plugin version, package, Android flag, `screenRecordOptedIn`, masking, console capability
 - `references/verification.md` — Post-setup verification checklist and troubleshooting
 
 ## External References

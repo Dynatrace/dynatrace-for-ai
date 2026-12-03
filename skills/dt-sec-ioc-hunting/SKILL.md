@@ -51,7 +51,12 @@ evidence sets and an AI threat-exposure score (0–100%).
    **15m then 5m** (no approval needed); mark INCONCLUSIVE only if 5m also times
    out. Widen on zero-match only on approval (see `timeframe-gating.md`).
 6. **Never send CVE or MITRE TTPs to logs/spans** — they have no matching field there.
-   Route them to `dt-sec-insights` (`threat-intelligence.md`).
+   Route them to `dt-sec-insights` (`threat-intelligence.md`). This includes the CVE id itself as a
+   `matchesPhrase`/`contains` string and any search term derived from the CVE (exploit payloads such as
+   `${jndi:`, product or package names, aliases such as "log4shell"): an unindexed phrase scan over all logs
+   returns noise, bills for the bytes scanned, and a zero proves nothing about exposure. For supplied CVE IoCs the
+   hunt is exactly the two queries of `hunt-security-events.md` § Vulnerability hunt rollup (RVA + third-party
+   scanner findings) and no log/span query; the report-driven join form is a separate route (see the routing table).
 7. **Emails and file hashes have no span home** — logs only (`hunt-logs.md`).
 8. **Dotted hostnames fold into Domains** — there is no `threat.observables.hosts` field.
    FQDN IoCs belong in the Domains array. A dotless non-hex token that fits no IoC type is
@@ -106,6 +111,13 @@ evidence sets and an AI threat-exposure score (0–100%).
 15. **`dt.entity.*` is deprecated — do not use it** — collect `dt.smartscape.*`,
    `dt.smartscape_source.*`, `k8s.*`, and `aws.resource.id` instead. Cast IP fields with `toIp()`
    before comparing: a typed comparison against a string field returns zero rows without error.
+16. **Hunt only values the request or an ingested report supplies, plus the secondary observables
+   BP #12 derives** — the mandatory extraction rollup of `hunt-logs-secondary.md` returns IPs from matched log lines and
+   spans; those are query results and are re-hunted automatically, this rule does not restrict them. Never derive indicators from
+   your own knowledge of a CVE, malware family or actor (exploit strings, payloads, "known" C2 domains or IPs,
+   filenames, hashes) and never run keyword or free-text searches of logs or spans (the canonical `matchesPhrase` templates over IoC values are not that). If the hunt needs an
+   indicator nobody supplied, ask for it or name the gap; do not invent it. If a template cannot be loaded, the
+   leg is INCONCLUSIVE; do not hand-write the query.
 
 ## IoC Type → Data Source → Reference
 
@@ -154,17 +166,28 @@ Otherwise, execute the legs in order:
    - Domains/URLs → the **Domain / URL variant** rollup in `hunt-security-events.md` (case-insensitive `contains(…, caseSensitive:false)` on `url.*` / `server.address`; clause owned by `hunt-security-events.md`)
 
    Default window: `from:now()-2h`. On zero rows, re-run automatically at `from:now()-24h`
-   (detections are low-volume, so no approval is needed) and report both windows; going beyond
-   24h needs approval (`timeframe-gating.md`).
+   (detections are low-volume, so no approval is needed) and report both windows. Wider windows
+   (7d, or a window tied to the hunt such as the report date or an event anchor) are fine for
+   detections without approval; state the window used (`timeframe-gating.md`).
 
 **CVE IoCs** — run `hunt-security-events.md` § Vulnerability hunt rollup as its own step,
-whether or not the three legs above apply (a CVE-only hunt runs just this step).
+whether or not the three legs above apply (a CVE-only hunt runs just this step). The step has
+**two sources and queries both every time**: Dynatrace RVA, and third-party scanner findings
+(§ External scanner findings). Vendors other than Dynatrace can report runtime vulnerabilities that RVA
+never sees, so RVA alone cannot support "not exposed". Report the sources separately, never merge their counts,
+and treat a CVE clean zero as valid only when both completed.
 
 **Rules:**
 
 - When the three legs apply, do not proceed to `exposure-scoring.md` until all three legs
   (and the CVE step, if CVE IoCs were retained) are done.
 - Zero rows on a leg = valid no-match; record the window used and continue.
+- **One status per leg, derived from the rollup rows.** A leg is `matches` only when its rollup
+  returned at least one row naming a hunted IoC; otherwise it is `zero` (or INCONCLUSIVE). Set the
+  status once, after the last window (including an automatic detections widening), and reuse that
+  same value in every rendering: the Section 5 legs line, any JSON or structured output, and the
+  prose. Before answering, check that no rendering says `matched` while another says nothing
+  matched; a count of 0, or a row that matched no IoC, is `zero`.
 - `FETCH_EXEC_TIME_LIMIT` on a leg = INCONCLUSIVE; record it and continue — do not skip.
 - When IP/Domain/URL IoCs are retained, the detections leg is not optional unless the user
   explicitly restricted the scope (see the next rule). Skipping it
@@ -195,11 +218,11 @@ whether or not the three legs above apply (a CVE-only hunt runs just this step).
 | A matched IoC — which threat reports mention it (actor/malware/campaign)? | **dt-sec-contextualization** → `ioc-enrichment.md` |
 | Timeframe too short / should I widen the search window? | `timeframe-gating.md` |
 | Secondary IPs in evidence (X-Forwarded-For, proxy headers, structured fields) | `secondary-observable-extraction.md` |
-| CVEs from this report — am I vulnerable? | `hunt-security-events.md` § Vulnerability hunt rollup |
+| CVEs from this report — am I vulnerable? | `hunt-security-events.md` § Vulnerability hunt rollup **and** § External scanner findings (always both) |
 | IPs from this report — any detections? | `hunt-security-events.md` § Detection hunt rollup |
 | Domains/URLs from this report — any detections? | `hunt-security-events.md` § Detection hunt rollup |
 | MITRE techniques from this report — any detections? | `hunt-security-events.md` § MITRE technique variant (parent + all sub-techniques → **dt-sec-insights** `detections.md` technique filter) |
-| Am I exposed to the recent ingested threat reports? (no pasted IoCs; report CVEs/IPs/techniques → vulnerabilities/detections in one join query) | `hunt-security-events.md` § Report-driven correlation (join form) |
+| Am I exposed to the recent ingested threat reports / what is my runtime exposure to what recent reports describe? (no pasted IoCs; report CVEs/IPs/techniques → vulnerabilities/detections in one join query). Start here, not in `dt-sec-insights` | `hunt-security-events.md` § Report-driven correlation (join form) |
 | Full detection records for matched IoCs (drill-down) | `hunt-security-events.md` § Drill-down |
 | Same source IP hitting many targets / repeated attacks / rule re-firing on one object | `detection-investigation.md` |
 

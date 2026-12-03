@@ -51,13 +51,13 @@ Validate that the integration supports the correct `event.type` values:
 | Finding class | Required event.type | Scan event.type |
 |---|---|---|
 | Detection | `DETECTION_FINDING` | — (not applicable) |
-| Vulnerability | `VULNERABILITY_FINDING` | `VULNERABILITY_SCAN` |
-| Compliance | `COMPLIANCE_FINDING` | `COMPLIANCE_SCAN` |
+| Vulnerability | `VULNERABILITY_FINDING` | `VULNERABILITY_SCAN` (when the vendor provides scan/assessment data) |
+| Compliance | `COMPLIANCE_FINDING` | `COMPLIANCE_SCAN` (when the vendor provides scan/assessment data) |
 | Threat intelligence | `THREAT_REPORT` | — (no scan cycle) |
 
 - Detections are push-based; they have no scan cycle. Flag a mapping critical if it adds scan events for detections.
 - **Threat intelligence** (`THREAT_REPORT`) reports are ingested from external TI platforms (AlienVault OTX pulses, CrowdStrike Falcon Intelligence, STIX/TAXII feeds) via extension/pull integrations. Like detections, they have **no scan cycle** — flag a mapping critical if it emits `*_SCAN` events for threat-intel. They are also **not findings**: see [§ Required Fields — Threat Intelligence](#required-fields--threat-intelligence) for the distinct required set. `THREAT_REPORT` carries no `object.*`, so the object-type-namespace and `finding.type`-namespace rules do **not** apply.
-- Vulnerability and compliance integrations that omit scan events are missing coverage signals — flag as **major**.
+- Vulnerability and compliance integrations that omit scan events lose a coverage signal. If the vendor provides no scan/assessment event and generating a virtual scan event is not trivial, the absence is **acceptable** — record as `info`/`warn` with an "owner confirmation" note, **not** `major`. If the vendor does expose scan/assessment data (scan-complete payload, assessment summary) and the mapping drops it, flag as **minor** and ask the owner to confirm.
 
 ### Alternative — Reclassification Path
 
@@ -99,7 +99,7 @@ Fail validation (`critical`) if any of these are absent and cannot be derived:
 | `finding.title` | Human-readable description |
 | `finding.time.created` | Detection occurrence timestamp — when the finding was most recently detected in the current scan run. Map from the vendor's `last_updated`/`updateDate`/`updated_at`/`last_seen`/scan date. **Not** from `creationDate`/`created_at`/`first_seen_at` (immutable after initial creation, not updated on re-detection). |
 | `finding.type` | Sub-classification (e.g. `DEPENDENCY_VULNERABILITY`, `CODE_ISSUE`, `EXPOSED_SECRET`) |
-| `finding.severity` | Vendor severity string — used as input to risk auto-mapping if `dt.security.risk.level` is absent |
+| `finding.severity` | Vendor's **original** severity string — any case, not enum-restricted (vendor values such as lowercase `low` or `informational` are accepted; do not flag casing or out-of-enum vendor values). Used as input to risk auto-mapping if `dt.security.risk.level` is absent |
 | `object.id` | ID of the affected object |
 | `object.name` | Name of the affected object |
 | `object.type` | Type of the affected object |
@@ -148,7 +148,7 @@ CrowdStrike Falcon Intelligence, STIX/TAXII). These are **not findings**; valida
 
 ## Risk Fields and Auto-Mapping
 
-`dt.security.risk.level` and `dt.security.risk.score` MAY be absent if `finding.severity` carries standard values that enable auto-mapping.
+Whenever `finding.severity` is present, `dt.security.risk.level` and `dt.security.risk.score` should be mapped as well. In a **theoretical mapping** (before ingest) they MAY be left out if `finding.severity` carries standard values, because OpenPipeline auto-maps both at ingest. On a **final ingested event** that has a standard `finding.severity` but no `dt.security.risk.level` or `dt.security.risk.score`, the auto-mapping did not run (checked on a tenant: no ingested finding with a `finding.severity` lacks them): flag it as **warn** and suggest mapping them explicitly from `finding.severity` with the table below.
 
 **Auto-mapping rule** (Dynatrace OpenPipeline behavior):
 
@@ -158,7 +158,9 @@ CrowdStrike Falcon Intelligence, STIX/TAXII). These are **not findings**; valida
 - `low|LOW|MINOR|INFO|INFORMATIONAL` → `LOW`
 - `dt.security.risk.score` is auto-derived from `dt.security.risk.level` when absent.
 
-If `finding.severity` uses non-standard values or is absent and `dt.security.risk.level` is also absent, flag as **critical**.
+The auto-mapping above is the **default** when `dt.security.risk.level` is absent. If the vendor itself classifies a finding as `informational`, a vendor-determined `dt.security.risk.level = NONE` with `dt.security.risk.score = 0` is **acceptable** — do not flag it. The score may also be derived from the level using fixed per-level values (e.g. `3.9` / `6.9` / `8.9`) — informational only, not a finding.
+
+If `finding.severity` cannot be mapped (unrecognized value or absent) and `dt.security.risk.level` is also absent, flag as **critical**. A recognizable vendor value in a different case or outside the SD enum is **not** a discrepancy on `finding.severity` itself.
 
 If `dt.security.risk.score` is provided as a string instead of a number, flag as **major** (type mismatch).
 
@@ -166,10 +168,12 @@ If `dt.security.risk.score` is provided as a string instead of a number, flag as
 
 ## Scan Reference Requirement (Static Mapping Validation)
 
-For `VULNERABILITY_FINDING` and `COMPLIANCE_FINDING` events in static mapping validation:
+For `VULNERABILITY_FINDING` and `COMPLIANCE_FINDING` events in static mapping validation, **when the vendor/integration actually emits scans** (`*_SCAN` events):
 
 - `scan.id` — **required** (flag as major if absent)
 - `scan.name` — recommended (flag as minor if absent)
+
+If the integration emits no scan events (vendor provides no scan/assessment event and a virtual scan event is not trivial — see [Event-Type Coverage](#event-type-coverage)), `scan.id` / `scan.name` on findings are **not required**; record as `info`/`warn` with an "owner confirmation" note.
 
 Detection findings (`DETECTION_FINDING`) do **not** require scan references.
 
@@ -237,20 +241,19 @@ Do **not** flag this overlap as duplication. Flag as **minor** only when:
 
 ## External Compliance Integration — Field Conventions
 
-`compliance.result.*` and `compliance.standard.*` are **reserved for Dynatrace SPM internal events**. External (non-DT) compliance integrations MUST NOT use these namespaces. Rule identity, by contrast, uses the **generic `rule.*` namespace** for all compliance findings (external and SPM) — see `semantic-reference.md § Rule Identity Namespace`.
+`compliance.result.*` and `compliance.standard.*` are **reserved for Dynatrace SPM internal events**. External (non-DT) compliance integrations MUST NOT use these namespaces. The generic `rule.*` namespace (`rule.id`, `rule.name`, `rule.description`, `rule.type`) is **not defined in the SD** — do not propose it for compliance (or any) findings. Detection findings use `detection.analytic.*` instead (see [Detection Findings](#detection-findings)); `detection.analytic.*` is out of scope for compliance findings.
 
 ### Rule Fields (External Compliance)
 
-External compliance integrations MUST use the generic `rule.*` namespace for rule identity and context:
+The SD defines `compliance.rule.id` and `compliance.rule.title` (experimental, compliance finding model). Only native Dynatrace SPM fills them today; existing external integrations (AWS Security Hub, Microsoft Defender for Cloud, Prisma Cloud) carry rule identity via `compliance.control` (+ `compliance.policy` for Defender) instead.
 
 | Target Field | Required | Notes |
 |---|---|---|
-| `rule.id` | yes | Stable unique rule identifier |
-| `rule.name` | yes | Rule name. Use `rule.name`, **not** `rule.title`. (Canonical rule-identity field, aligned to OTel/OCSF/ECS.) |
-| `rule.description` | recommended | Full rule description |
-| `rule.type` | optional | Rule category or type classification |
+| `compliance.rule.id` | optional / recommended | Stable unique rule identifier. Absence on an external integration is **not** a major gap (`minor` at most) when `compliance.control` or an equivalent vendor-namespace field carries the rule identity |
+| `compliance.rule.title` | optional / recommended | Rule name. Same severity guidance as `compliance.rule.id` |
+| `compliance.control` | accepted extension | Vendor rule/control identity — accepted cross-integration extension (see below) |
 
-`compliance.rule.id` / `compliance.rule.title` are the **legacy** form of `rule.id` / `rule.name`. On a new mapping, propose the generic `rule.*` fields. When validating an already-ingested or live event, accept legacy `compliance.rule.id` / `compliance.rule.title` (still emitted in current runtime) but recommend migration — do **not** flag them as major. Flag `compliance.result.*`, `compliance.standard.*`, or `compliance.rule.severity.*` on an external integration event as **major** — those remain SPM-internal.
+`compliance.rule.id` / `compliance.rule.title` are valid SD fields, **not** legacy — never recommend migrating them to `rule.*`. Flag `compliance.result.*`, `compliance.standard.*`, or `compliance.rule.severity.*` on an external integration event as **major** — those remain SPM-internal.
 
 ### Status Fields (External Compliance)
 
@@ -258,9 +261,11 @@ External compliance integrations MUST use finding-level fields for result status
 
 | Target Field | Required | Notes |
 |---|---|---|
-| `finding.severity` | yes | Standard SD severity string (e.g. `HIGH`, `MEDIUM`, `LOW`, `NONE`) — also drives `dt.security.risk.level` auto-mapping |
-| `finding.result` | recommended | Per-finding result status from the vendor (`PASS`, `FAIL`, `MANUAL`, etc.). Source from the vendor `result` field. |
-| `finding.status` | optional | Workflow state (e.g. `OPEN`, `RESOLVED`) |
+| `finding.severity` | yes | Vendor's original severity string (any case, not enum-restricted) — also drives `dt.security.risk.level` auto-mapping |
+| `compliance.status` | recommended | Compliance outcome (`PASS`, `FAIL`, etc.). Not in the SD source but used by the external samples (AWS Security Hub, Defender for Cloud) — accepted extension |
+| `finding.status` | optional | Workflow state (e.g. `OPEN`, `RESOLVED`). Not in the SD source; used by the external samples |
+
+`finding.result` is **not** in the SD source and no external sample uses it — it is **not** a cross-integration standard and is not recommended. See value check 22 in [Value and Type Checks](#value-and-type-checks); the compliance outcome belongs in `compliance.status`.
 
 Flag any `compliance.result.*` field on an external integration event as **major** — these fields are SPM-internal.
 
@@ -270,7 +275,8 @@ The following fields are **not** in the Semantic Dictionary but are an establish
 
 | Field | SD status | Pattern | Notes |
 |---|---|---|---|
-| `compliance.control` | absent | cross-integration extension | Vendor rule short-ID or control reference (e.g. Wiz `shortId`). Confirm field name is consistent across integrations. |
+| `compliance.control` | absent | cross-integration extension | Vendor rule/control identity or short-ID (e.g. Wiz `shortId`, Security Hub / Prisma control). Accepted in lieu of `compliance.rule.id`. Confirm field name is consistent across integrations. |
+| `compliance.policy` | absent | cross-integration extension | Vendor policy/initiative reference (e.g. Microsoft Defender for Cloud). |
 | `compliance.standards` | absent | cross-integration extension | Array of compliance framework names associated with the finding. |
 | `compliance.requirements` | absent | cross-integration extension | Array of requirement/sub-category references within the frameworks. |
 
@@ -324,12 +330,13 @@ Examples of acceptable extensions: `finding.severity`, `event.category`, `actor.
 
 ### Unknown Fields
 
-Classify a field by working through this resolution order — stop as soon as one step resolves it:
+Authority order: **SD repo source > live tenant SD table > local references > samples.** Classify a field by working through this resolution order — stop as soon as one step resolves it:
 
-1. **Local references** (§ Known Discrepancies in this file, `semantic-reference.md § Data Model Notes`) — if listed as acceptable or documented, it is **not unknown**.
-2. **Live SD** (`dt.semantic_dictionary.fields`) — if present there (even if absent from local references), it is **not unknown**; note the drift in the validation report and flag a PR follow-up. See `mapping-workflow.md § Shared: Verifying Against the Live Semantic Dictionary` for DQL patterns.
-3. **Baseline samples** (`samples/`) — consult **only** when steps 1 and 2 leave the field unresolved. If the field appears in any local sample it is a likely known pattern; verify against the live SD before accepting it and note the gap in local references.
-4. **Genuinely unknown** — absent from all three sources above: raise a **major** discrepancy and ask:
+1. **SD repo source** (`source/fields/...`, `source/model/security_events/...` in the semantic-dictionary repo — when available in the session) — if the field is defined there, it is **not unknown**. If it is defined in repo source but **missing from the live tenant table** (`dt.semantic_dictionary.fields` can lag the repo), report it as **tenant SD drift** (follow-up: update tenant SD), **not** as unknown.
+2. **Live tenant SD** (`dt.semantic_dictionary.fields`) — if present there (even if absent from local references), it is **not unknown**; note the drift in the validation report and flag a PR follow-up. See `mapping-workflow.md § Shared: Verifying Against the Live Semantic Dictionary` for DQL patterns. If the repo source is not available in the session, note that the tenant table may lag before classifying a field as unknown.
+3. **Local references** (§ Known Discrepancies in this file, `semantic-reference.md § Data Model Notes`) — if listed as acceptable or documented, it is **not unknown**.
+4. **Baseline samples** (`samples/`) — consult **only** when steps 1–3 leave the field unresolved. If the field appears in any local sample it is a likely known pattern; verify against the SD (repo source, else live tenant) before accepting it and note the gap in local references.
+5. **Genuinely unknown** — absent from all sources above: raise a **major** discrepancy and ask:
 
 - What is the purpose of this field?
 - Does it overlap with any existing SD field?
@@ -360,9 +367,12 @@ For each `<vendor>.<path>` field in the mapping (or in the live event), classify
 
 | SD-canonical field | Common vendor mirror to check | Verdict when SD field is populated |
 |---|---|---|
-| `rule.name` (canonical; legacy `compliance.rule.title`) | `<vendor>.rule.name`, `<vendor>.rule.title` | Redundant (`info`) — flag as redundant, no removal required |
+| **Detections:** `detection.analytic.name` | `<vendor>.policy.name`, `<vendor>.rule.name` | Redundant (`info`) — flag as redundant, no removal required |
+| **Detections:** `detection.analytic.description` | `<vendor>.policy.description`, `<vendor>.rule.description` | Redundant (`info`) — flag as redundant, no removal required |
+| **Compliance:** `compliance.control` | `<vendor>.rule.name`, `<vendor>.rule.title`, `<vendor>.control.*` | Redundant (`info`) — flag as redundant, no removal required |
+| **Compliance:** `finding.description` | `<vendor>.rule.description` | Redundant (`info`) — flag as redundant, no removal required |
+| `finding.result` (non-SD) | `<vendor>.alert.reason` | Redundant (`info`) — see value check 22 |
 | `compliance.remediation.description` | `<vendor>.finding.remediation`, `<vendor>.rule.remediation_instructions` | Redundant (`info`) — flag as redundant, no removal required |
-| `rule.description` (canonical; legacy `compliance.rule.description`) | `<vendor>.rule.description` | Redundant (`info`) — flag as redundant, no removal required |
 | `finding.severity` | `<vendor>.finding.severity` | Redundant (`info`) — flag as redundant, no removal required |
 | `finding.title` | `<vendor>.finding.title`, `<vendor>.finding.name` | Redundant (`info`) — flag as redundant, no removal required |
 | `finding.time.created` | `<vendor>.finding.last_seen_at`, `<vendor>.finding.updated_at`, `<vendor>.finding.updateDate` | Redundant (`info`) — flag as redundant, no removal required. Note: `<vendor>.finding.created_at` / `<vendor>.finding.first_seen_at` carry a **different semantic** (initial creation date) — do not flag them as duplicates of `finding.time.created`, and do not use them as its source. |
@@ -403,9 +413,15 @@ Flag these:
 12. `vulnerability.cvss.*` fields must describe a **single CVSS version per finding** — the version the vendor uses as the authoritative source for the finding's severity. When the vendor exposes multiple CVSS versions in parallel (e.g. CVSS3 and CVSS4), select the version the vendor itself relies on for that finding (typically the latest available), and populate `vulnerability.cvss.version`, `vulnerability.cvss.base_score`, and `vulnerability.cvss.vector` from that version only. Do **not** introduce version-suffixed fields such as `vulnerability.cvss.v3.vector` or `vulnerability.cvss.v4.vector` → **major**. The non-authoritative CVSS version's data should be dropped, not preserved alongside.
 13. Vendor-namespace field whose value is identical (or a trivial transform) of an SD-canonical field's value → **info** (redundant — SD field is populated with the same value; vendor field adds nothing new but may be kept for query familiarity). Escalate to **major** if the SD field is empty while the vendor field is populated — that is a missed mapping. See *Vendor Namespace Duplication Check*.
 14. `product.vendor` and `event.provider` refer to the same vendor but differ only by casing or punctuation normalization (for example `Crowdstrike` vs `CrowdStrike`) → **minor** normalization inconsistency. Keep semantic value stable, but normalize to a single canonical spelling for reliable grouping/filtering.
-15. For final ingested events with `event.original_content` populated: compare `finding.severity` against the vendor's own severity field inside `event.original_content` (typically `severity`, `issue_severity`, or equivalent). If the values differ semantically (e.g. vendor says `"Medium"` but `finding.severity` = `"LOW"`), flag as **major** — the mapped field disagrees with the vendor's own classification. Verify the correct source field and backfill `finding.severity`; re-derive `dt.security.risk.level` and `dt.security.risk.score` from the corrected value. Note: case-only differences (e.g. `"medium"` vs `"MEDIUM"`) are **minor** normalization; semantic differences in risk band are **major**.
-16. IP-typed SD fields mapped or received as plain `string` instead of `ipAddress` (or `ipAddress[]` for arrays) → **major** (type mismatch). Affected fields: `actor.ips` (`ipAddress[]`), `host.ip` (`ipAddress[]`), `client.ip` (`ipAddress`). Arrays of IP strings are not automatically equivalent to `ipAddress[]`; the mapping must explicitly target the correct SD type. The OpenPipeline-valid cast is the `ip()` network function (see `intake-and-constraints.md § Producing ipAddress-typed values`).
-17. A suggested or provided **transform relies on a DQL construct not available in OpenPipeline processors** → **major**. Transforms run as OpenPipeline processors at ingest, which support a restricted DQL subset. Flag the unavailable construct and suggest the OpenPipeline-valid alternative. Common violations: `jsonPath()` or `parseJson` for nested-JSON extraction (use `parse` JSON DPL → `fieldsFlatten`/subscript access instead); query/aggregation commands (`summarize`, `join`, `lookup`, `makeTimeseries`, `dedup`, `sort`, `filter` as a query stage) — processors are per-record and these are not available; any function not in the supported function classes (string, conversion/cast, conditional, boolean, array, network, time, math, hash, general). See `intake-and-constraints.md`.
+15. For final ingested events with `event.original_content` populated: compare `finding.severity` against the vendor's own severity field inside `event.original_content` (typically `severity`, `issue_severity`, or equivalent). If the values differ semantically (e.g. vendor says `"Medium"` but `finding.severity` = `"LOW"`), flag as **major** — the mapped field disagrees with the vendor's own classification. Verify the correct source field and backfill `finding.severity`; re-derive `dt.security.risk.level` and `dt.security.risk.score` from the corrected value. Note: `finding.severity` is the vendor's original string, so case-only differences (e.g. `"medium"` vs `"MEDIUM"`) and out-of-enum vendor values (e.g. `informational`) are **not flagged**; only semantic differences in risk band are **major**.
+16. IP-typed SD fields mapped or received as plain `string` instead of `ipAddress` (or `ipAddress[]` for arrays) → **major** (type mismatch). Affected fields: `actor.ips` (`ipAddress[]`), `host.ip` (`ipAddress[]`), `client.ip` (`ipAddress`). Arrays of IP strings are not automatically equivalent to `ipAddress[]`; the mapping must explicitly target the correct SD type. The OpenPipeline-valid cast is the `ip()` network function (see `intake-and-constraints.md § Producing ipAddress-typed values`). **Fix owner: the OpenPipeline processor / pre-processor, not the extension** — extension-based / pull integrations ship strings and cannot cast to `ipAddress[]` in extension code.
+17. A suggested or provided **transform relies on a DQL construct not available in OpenPipeline processors** → **major**. Transforms run as OpenPipeline processors at ingest, which support a restricted DQL subset. Flag the unavailable construct and suggest the OpenPipeline-valid alternative. Common violations: `jsonPath()` or `parseJson` for nested-JSON extraction (use `parse` JSON DPL → `fieldsFlatten`/subscript access instead); query/aggregation commands (`summarize`, `join`, `lookup`, `makeTimeseries`, `dedup`, `sort`, `filter` as a query stage) — processors are per-record and these are not available; any function not in the supported function classes (string, conversion/cast, conditional, boolean, array, network, time, math, hash, general). See `intake-and-constraints.md`. Type/format conversions (e.g. string → `ipAddress[]`) are the responsibility of the OpenPipeline processors/pre-processors, not extension code. **Validation reports must name a fix owner (extension vs OpenPipeline processor) for every type/format finding.**
+18. A semantic field holds a **stringified record/map or a resource-state literal** (e.g. `actor.geo.region.name` = `available` or `{'code': 16, 'name': 'running'}` on compliance findings — a resource-state field mis-mapped to a geo field) → **major**
+19. `object.id` is **not a stable unique identity** — a generic literal shared by many distinct findings (e.g. `default`), or a region-scoped composite when a unique resource id exists in the raw payload → **major**
+20. `detection.analytic.type` hard-coded to `Rule` although the vendor policy type is behavioral / anomaly / ML (expected: `Behavioral`, `Statistical`, `Learning (ML/DL)`; `Rule` is for explicit authored query/signature/correlation logic) → **minor**
+21. `detection.analytic.*` emitted on `COMPLIANCE_FINDING` (or vulnerability) events — outside its SD scope (detection findings, detection scan events, detection settings objects) → **major**. Before removal, the vendor rule id must be preserved elsewhere (e.g. `compliance.rule.id` or a vendor-namespace field).
+22. Non-SD `finding.result` present (not in the SD source, not used by any sample) → **minor**, in particular when it merely duplicates a vendor-namespace field or holds an alert reason (e.g. `NEW_ALERT`) instead of a PASS/FAIL result. The compliance outcome belongs in `compliance.status`.
+23. `aws.resource.type` is not the AWS resource type (e.g. `AWS::EC2::Subnet`, `AWS::IAM::User`, `AWS::S3::Bucket`, `AWS::EC2::Instance`) or is inconsistent across event types (vendor token such as `SUBNET`) → **minor**
 
 ### Provider-Vendor Canonicalization Check
 
@@ -480,9 +496,9 @@ Minimum runtime checks:
 | Severity | Criteria |
 |---|---|
 | `critical` | Missing required field that cannot be auto-derived; invalid `event.type`; null required ID; invalid risk level enum |
-| `major` | Missing object-type namespace; missing finding.type namespace; missing scan reference for V/C in static mapping validation; missing `component.name` for vulnerability; unknown field; type mismatch; weak risk mapping |
+| `major` | Missing object-type namespace; missing finding.type namespace; missing `scan.id` on V/C findings when the integration emits scans; missing `component.name` for vulnerability; unknown field; type mismatch; weak risk mapping |
 | `minor` | Missing optional enrichment; `scan.name` absent; optional CVE reference absent; minor naming inconsistency; optional remediation field present but empty |
-| `info` | SD divergence that is already on the known-discrepancies list |
+| `info` | SD divergence that is already on the known-discrepancies list; absence of `*_SCAN` events / scan references where the vendor provides no scan data (needs owner confirmation) |
 
 ---
 
@@ -495,7 +511,7 @@ A mapping passes validation when:
 3. All major discrepancies have either been fixed or carry explicit documented justification.
 4. `object.type` namespace checks pass for all observed object types.
 5. `finding.type` namespace checks pass for all observed finding types.
-6. Static mapping includes scan references for vulnerability and compliance findings.
+6. When the integration emits scan events, static mapping includes scan references (`scan.id`) for vulnerability and compliance findings. If the vendor provides no scan/assessment event and a virtual scan event is not trivial, absence of `*_SCAN` events and scan references is acceptable — documented as `info`/`warn` with an owner-confirmation note.
 7. Non-vendor-namespace unknown fields have been explained and accepted or removed. **Vendor-namespace fields** (e.g., `wiz.*`, `snyk.*`) do not require explanation — they are valued context and are not counted as "unknown".
 8. Validation input mode is explicitly documented (final ingested vs theoretical), and raw-content source is identified when applicable.
 9. If runtime validation is enabled, failed runtime checks are documented with remediation actions.
@@ -530,7 +546,7 @@ Vendor-namespace fields (e.g., `wiz.*`, `snyk.*`, `qualys.*`, `tenable.*`, `sona
 
 They represent an **expected and valued** extension pattern across all finding types:
 
-- **Detection findings**: `dt.security.rap.*` (DT RAP internal), `rule.id` / `rule.name` (SIEM/WAF)
+- **Detection findings**: `dt.security.rap.*` (DT RAP internal), `<vendor>.policy.*` / `<vendor>.rule.*` (vendor rule/policy context; canonical rule identity goes in `detection.analytic.*`)
 - **Vulnerability findings**: `snyk.*`, `qualys.*`, `tenable.*`, `sonatype.*`, `github.*`, `gitlab.*`
 - **Compliance findings**: `wiz.*`, `qualys.*`, `crowdstrike.*`
 - **Threat intelligence reports** (`THREAT_REPORT`): `alienvault.pulse.*` (AlienVault OTX — `.public`, `.tlp`), `crowdstrike.report.*` (CrowdStrike Falcon Intelligence — `.slug`, `.type`, `.type.id`, `.type.name`). No SD counterpart — additive vendor context.
@@ -564,7 +580,8 @@ When validating mappings, do not flag vendor-namespace fields as "unknown" — c
 | `event.description` | Absent | Present (most) | ✅ Yes | Free-text description; common enrichment extension |
 | `event.category` | Absent | Present (most) | ✅ Yes | High-level category (e.g. `VULNERABILITY_MANAGEMENT`); not in SD |
 | `event.version` | Optional | Present (most) | ✅ Yes | Schema/format version from external providers |
-| `finding.severity` | Absent | Present (all) | ✅ Yes | Vendor-reported severity string. SD normalised equivalent is `dt.security.risk.level`; both coexist |
+| `finding.severity` | Absent | Present (all) | ✅ Yes | Vendor's **original** severity string — any case, not enum-restricted (live SD lists CRITICAL/HIGH/MEDIUM/LOW, but vendor-original values such as lowercase `low` or `informational` are accepted; do not flag casing or out-of-enum values). SD normalised equivalent is `dt.security.risk.level`; both coexist |
+| `dt.security.risk.level` = `NONE` / `dt.security.risk.score` = `0` for vendor-`informational` findings | — | — | ✅ Yes | Vendor-determined; acceptable. Documented auto-mapping (`INFORMATIONAL` → `LOW`) remains the default only when `dt.security.risk.level` is absent. Score may be derived from level with fixed per-level values (e.g. 3.9 / 6.9 / 8.9) — informational only |
 | `finding.score` | Absent | Present (many) | ✅ Yes | Vendor numeric score. SD equivalent is `dt.security.risk.score` |
 | `finding.description` | Absent | Present (many) | ✅ Yes | Extended description; acceptable extension |
 | `finding.url` | Absent | Present (most) | ✅ Yes | Deep-link to finding in source system |
@@ -587,8 +604,9 @@ Fields observed in `samples/external-detections.json`, `samples/dynatrace-detect
 | `actor.ips[]` | Absent | ✅ Yes | Source IP addresses; DT RAP, Automated K8s, external. SD type: `ipAddress[]` |
 | `actor.geo.*` | Absent | ✅ Yes | Geo-enrichment from external providers (city, country, continent, region, lat/lon) |
 | `actor.fqdns` | Absent | ✅ Yes | Reverse-DNS resolved hostname(s) — AWS Security Hub |
-| `detection.id` / `.title` / `.description` | Absent | ✅ Yes | DT Automated Detections internal rule metadata |
-| `detection.owner.id` | Absent | ✅ Yes | DT detection rule ownership |
+| `detection.analytic.{id,name,type,category,version,description}` | **SD-canonical** (SD 1.349.0, experimental) | ✅ Yes — **canonical rule/analytic identity** | Universal group of the detection finding model: present for native **and** ingested findings; for ingested findings carries the vendor's rule/check id and name. Scope: detection findings, detection scan events, detection settings objects — **not** compliance/vulnerability findings. `type` enum: `Rule` \| `Behavioral` \| `Statistical` \| `Learning (ML/DL)` \| `Fingerprinting` \| `Tagging` — `Rule` for explicit authored query/signature/correlation logic, `Behavioral` for behavior/anomaly policies without an explicit rule, `Learning (ML/DL)` for documented ML detections. `category` is free-form (e.g. `DQL`, `AWS::Config::ConfigRule`); omit when the source has no named rule language/framework. Use for ALL new detection mappings. |
+| `detection.id` / `.name` / `.description` / `.owner.id` | SD (native only) | ✅ Yes — **native Dynatrace detections only** | Native, user-configured Dynatrace detections only (e.g. DT Automated Detections). Ingested third-party findings do **not** carry `detection.*` — put vendor rule identity in `detection.analytic.*` instead. |
+| `finding.guidance` / `finding.action` | **SD-defined** (`signal_fields/finding.yaml`) | ✅ Yes | Known SD fields; do not flag as unknown or extension. |
 | `detection.mitre.ids[]` | Absent | ⚠ Legacy | Older DT detection rule definition pattern. **Do NOT use for new mappings** — emit `threat.attack.*` instead (see row below). Existing integrations may keep `detection.mitre.ids[]` for backward compatibility. |
 | `detection.action` / `detection.type` | Absent | ✅ Yes | Action / rule-type from external providers |
 | `threat.attack.*` | **SD-canonical** | ✅ Yes — **canonical SD pattern** | The canonical SD namespace for MITRE ATT&CK enrichment on detection findings (defined in `source/fields/signal_fields/threat.yaml` in the SD repo). Use this for ALL new detection mappings. Key fields: `threat.attack.tactic.ids[]` (TA-prefixed), `threat.attack.tactic.names[]`, `threat.attack.technique.ids[]` (T-prefixed), `threat.attack.technique.names[]`, `threat.attack.subtechnique.ids[]` (dotted, e.g. `T1059.003`), `threat.attack.subtechnique.names[]`, `threat.attack.version`. Supersedes `detection.mitre.ids[]`. Note: `mitre.attack.enterprise.*` does **not** exist in the SD — do not use or suggest it. |
@@ -597,7 +615,7 @@ Fields observed in `samples/external-detections.json`, `samples/dynatrace-detect
 | `dt.security.evidence.*` | Absent | ✅ Yes | DT evidence DQL query data |
 | `http.request.*` / `http.response.*` | Absent | ✅ Yes | WAF / SIEM HTTP context; not in SD security-events model |
 | `url.*` / `client.ip` | Absent | ✅ Yes | URL components and client IP from network layer. `client.ip` SD type: `ipAddress` (scalar) |
-| `rule.id` / `rule.name` / `rule.description` / `rule.type` | Absent | ✅ Yes | Generic rule-identity namespace; SIEM/WAF rule identifiers from external providers. Use `rule.name`, **not** `rule.title`. Legacy `rule.title` still appears on current detection events (e.g. `samples/external-detections.json`) — accept it on ingested/live events, recommend migration to `rule.name`. See `semantic-reference.md § Rule Identity Namespace` |
+| `rule.id` / `rule.name` / `rule.description` / `rule.type` / `rule.title` | **Not defined in SD** | ⚠ Non-SD | The generic `rule.*` namespace does not exist in the SD source. Do not propose it. May still appear on older ingested detection events — treat as a non-SD extension and recommend `detection.analytic.id` / `.name` / `.description` instead. |
 | `execution.id` / `execution.actor.id` | Absent | ✅ Yes | DT AutomationEngine workflow execution context |
 | `span.id` / `trace.id` / `trace.is_sampled` | Absent | ✅ Yes | DT RAP distributed tracing context |
 | `dt.agent.module.*` | Absent | ✅ Yes | OneAgent module metadata |
@@ -636,21 +654,23 @@ Fields observed in `samples/external-vulnerabilities-*.json`.
 
 Fields observed in `samples/external-compliance.json`, `samples/dynatrace-compliance.json`.
 
-**Key convention:** rule identity uses the generic `rule.*` namespace for **all** compliance findings — external and SPM alike (`rule.id` / `rule.name` / `rule.description` / `rule.type`; use `rule.name`, **not** `rule.title`). `compliance.result.*` and `compliance.standard.*` remain SPM-internal; external integrations use `finding.*` for result status. See `semantic-reference.md § Rule Identity Namespace` and `§ External Compliance Integration in this file — Field Conventions` for the full rule set.
+**Key convention:** rule identity on compliance findings uses `compliance.rule.id` / `compliance.rule.title` (SD, experimental; filled by native Dynatrace SPM) — optional/recommended for external integrations, which commonly carry the rule/control in `compliance.control` (+ `compliance.policy` for Defender). The `rule.*` namespace is **not** in the SD, and `detection.analytic.*` is out of scope for compliance findings. `compliance.result.*` and `compliance.standard.*` remain SPM-internal; external integrations use `compliance.status` / `finding.status` for result status. See `§ External Compliance Integration in this file — Field Conventions` for the full rule set.
 
 | Field / Namespace | SD Status | Acceptable? | Notes |
 |---|---|---|---|
-| `rule.id` / `rule.name` / `rule.description` / `rule.type` | Absent from SD (proposed, experimental) | ✅ Yes — **cross-integration standard** | The correct targets for rule identity and context on compliance findings (external and SPM). `rule.name` is the canonical rule-name field — do **not** use `rule.title`. Legacy `compliance.rule.id` / `compliance.rule.title` migrate here. |
-| `finding.result` | Absent from SD | ✅ Yes — **cross-integration standard** | Per-finding PASS/FAIL/MANUAL result status on external compliance findings. Source from vendor `result` field. |
-| `finding.status` | Absent | ✅ Yes | Workflow state (e.g. `OPEN`, `RESOLVED`); acceptable alongside `finding.result` |
-| `compliance.status` | Absent | ✅ Yes | Legacy parallel status field; acceptable |
+| `compliance.rule.id` / `compliance.rule.title` | **SD-defined** (experimental, compliance finding model) | ✅ Yes — optional/recommended | Only native Dynatrace SPM fills these today. For external integrations, absence is **not** a major gap (`minor` at most); `compliance.control` is an accepted alternative. Not legacy — do not recommend migration to `rule.*`. |
+| `rule.id` / `rule.name` / `rule.description` / `rule.type` | **Not defined in SD** | ⚠ Non-SD | Do not propose for compliance findings. |
+| `finding.result` | Not in SD source; used by no sample | ⚠ Non-SD extension (`minor`) | Not a cross-integration standard. Flag as `minor` when it duplicates a vendor-namespace field or holds an alert reason (e.g. `NEW_ALERT`) rather than PASS/FAIL. Compliance outcome belongs in `compliance.status`. |
+| `finding.status` | Absent from SD source | ✅ Yes | Workflow state (e.g. `OPEN`, `RESOLVED`); used by external samples |
+| `compliance.status` | Absent from SD source | ✅ Yes | Compliance outcome; used by external samples (AWS Security Hub, Defender for Cloud) |
+| `compliance.policy` | Absent | ✅ Yes — cross-integration extension | Vendor policy reference (e.g. Microsoft Defender for Cloud). |
 | `compliance.control` | Absent | ✅ Yes — cross-integration extension | Vendor rule short-ID or control reference (e.g. Wiz `shortId`). Present across multiple integrations; do not flag as unknown. |
 | `compliance.standards` | Absent | ✅ Yes — cross-integration extension | Array of compliance framework names. Present across multiple integrations; do not flag as unknown. |
 | `compliance.requirements` | Absent | ✅ Yes — cross-integration extension | Array of requirement/sub-category references within the frameworks. Present across multiple integrations; do not flag as unknown. |
-| `scan.id` / `scan.name` | Absent from SD core | Required by this skill | Static mapping requirement: both vulnerability and compliance findings should carry scan reference; runtime gaps are warning-tier when caused by time-window/linkage limits |
-| `compliance.rule.id` / `compliance.rule.title` | Legacy SPM rule identity | ⚠ Legacy — migrate to `rule.*` | Superseded by generic `rule.id` / `rule.name`. Accept on current ingested/live events (still emitted in runtime), but recommend migration. On a **new external mapping**, propose `rule.id` / `rule.name` instead — do not introduce `compliance.rule.id` / `compliance.rule.title`. |
-| `compliance.rule.severity.*` | Present for DT SPM | SPM-only | No `rule.*` equivalent in the proposal; stays compliance-namespaced. Flag as **major** on an external integration event. |
-| `compliance.result.*` namespace | Present for DT SPM | ❌ Must be absent for external integrations | SPM-only. Flag as **major** on any external integration event. Replace with `finding.result` / `finding.severity`. |
+| `scan.id` / `scan.name` | Absent from SD core | Required by this skill **when the integration emits scans** | Static mapping requirement for vulnerability/compliance findings when scan events exist; if the vendor provides no scan/assessment event, absence is acceptable (`info`/`warn`, owner confirmation). Runtime gaps are warning-tier when caused by time-window/linkage limits |
+| `compliance.rule.severity.*` | Present for DT SPM | SPM-only | Stays compliance-namespaced. Flag as **major** on an external integration event. |
+| `compliance.result.*` namespace | Present for DT SPM | ❌ Must be absent for external integrations | SPM-only. Flag as **major** on any external integration event. Replace with `compliance.status` / `finding.severity`. |
+| `detection.analytic.*` | SD (detection scope only) | ❌ Out of scope on compliance findings (`major`) | Preserve the vendor rule id in `compliance.rule.id` or a vendor-namespace field before removal (value check 21). |
 | `compliance.standard.*` namespace (`compliance.standard.name`, `.short_name`, `.url`) | Present for DT SPM | ❌ Must be absent for external integrations | SPM-only. Flag as **major** on any external integration event. |
 
 
@@ -863,6 +883,6 @@ These sections appear in both workflows when relevant.
 
 ### Confidence Assignment
 
-- `high`: all required fields mapped, all namespace checks pass, scan refs present for V/C.
+- `high`: all required fields mapped, all namespace checks pass, scan refs present for V/C (when the integration emits scans).
 - `medium`: core mapped but gaps in type-specific namespaces or fewer than 5 samples per type.
-- `low`: missing required fields, absent scan events for V/C, or too few samples.
+- `low`: missing required fields, scan events omitted for V/C although the vendor provides scan data, or too few samples.

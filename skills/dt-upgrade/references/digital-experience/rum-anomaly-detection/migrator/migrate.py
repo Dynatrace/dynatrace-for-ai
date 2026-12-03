@@ -34,7 +34,7 @@ from report import (
     print_preview_markdown,
 )
 from translate import build_migration_plan, build_source_data, check_kpm_coverage, schema_defaults
-from validate import validate_health_objects
+from validate import reject_multi_frontend_objects, validate_health_objects
 
 TIER_CHOICES = (SOURCE_EXPLICIT, SOURCE_ENV_FALLBACK, SOURCE_SCHEMA_DEFAULT)
 
@@ -167,6 +167,15 @@ def main():
             print(f"   {problem}", file=sys.stderr)
         if len(problems) > 20:
             print(f"   ... and {len(problems) - 20} more", file=sys.stderr)
+
+    multi_frontend_problems = reject_multi_frontend_objects(plan.health_to_create)
+    if multi_frontend_problems:
+        print(f"\nError: {len(multi_frontend_problems)} generated object(s) target more than "
+              f"one frontend — this migrator only ever creates single-frontend objects:",
+              file=sys.stderr)
+        for problem in multi_frontend_problems:
+            print(f"   {problem}", file=sys.stderr)
+        sys.exit(1)
 
     if args.preview:
         if args.markdown:

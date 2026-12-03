@@ -28,6 +28,12 @@ something it checks for you:
 - `storage:smartscape:read`
 - `davis:analyzers:execute`
 
+`actors.py` lists the current user first, and the service users after it. Pick a service-user
+entry from that list, not the first one: a regular user was refused as the actor for anomaly
+detectors on the same tenant, and a service user was accepted for the four frontend health alerts
+(validate and apply both passed). Whether the current user is accepted for
+`builtin:health-experience.frontend-alert` was not tested.
+
 Separately, **the active `dtctl` context's own token** (a different identity from the actor
 above — this is whoever is running the migration, not who the created alerts run as) needs:
 
@@ -306,6 +312,15 @@ gen3 objects — an app with no explicit or environment object still needs an up
 from the schema defaults, since that is what it was actually alerting on in 2nd gen. See
 [mapping-table.md](references/mapping-table.md) for the full field-level translation rules,
 including response time / KPM routing and the auto-adaptive sensitivity default.
+
+**Every generated health alert object targets exactly one frontend — never more.**
+`builtin:health-experience.frontend-alert`'s `frontends` array technically accepts up to 100
+ids, but a shared object alerting for multiple frontends at once isn't actually supported in
+3rd gen — the schema permitting it doesn't mean the platform honors it. This migrator never
+does that: one app, one frontend, one object per alert type, matching classic's per-app
+granularity and keeping every alert type's tier resolution independent. This is enforced, not
+just a convention — `migrate.py` hard-fails before creating anything if a generated object
+ever targets more than one frontend (see `validate.py`'s `reject_multi_frontend_objects`).
 
 ### RUM Web Anomaly Detection
 

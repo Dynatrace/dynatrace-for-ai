@@ -2,7 +2,7 @@
 
 <!-- Jira: none -->
 
-**Gen3 replacement**: RUM on the latest Dynatrace (Experience Vitals, Error Inspector, Users & Sessions)
+**Gen3 replacement**: RUM and Session Replay on the latest Dynatrace (Experience Vitals, Error Inspector, Users & Sessions)
 **Applies to**: Phase 1 and Phase 2 tenants — enabling RUM on Grail is valid regardless of which of these phases the tenant is currently on
 
 ## Tenant Setup
@@ -114,20 +114,30 @@ Join each name record (`value.applicationName`) with its corresponding enablemen
 
 ### Step 2 — Classify each frontend
 
-**Monaco check first**: for each Candidate, fetch its Settings object individually with `dtctl get settings <objectId>` and inspect `externalId`. If it starts with `monaco:`, mark as Monaco-managed. Bulk fetches always return `externalId: ""` — per-object fetch is required.
+**Monaco check first**: for each Candidate and SR candidate, fetch its Settings object individually with `dtctl get settings <objectId>` and inspect `externalId`. If it starts with `monaco:`, mark as Monaco-managed. Bulk fetches always return `externalId: ""` — per-object fetch is required.
 
 Evaluate each frontend in order. Stop at the first matching rule.
 
 | Rule | Classification | Next action |
 |---|---|---|
 | `type == Custom` | **Deferred** | List for user; no change |
+| `rum.enabledOnGrail === true` AND Session Replay is pending (see below) | **SR candidate** | Step 4 → 5 (skip Step 3) |
 | `rum.enabledOnGrail === true` | **Already on Grail** | Skip |
 | `rum.enabled === true` AND `rum.enabledOnGrail` absent or `false` | **Candidate** | Step 3 → 4 |
 | `rum.enabled` absent or `false` | **RUM disabled** | Step 3 |
 
+**Session Replay pending** means Session Replay is on in classic but not yet on Grail:
+
+- **Web**: `sessionReplay.enabled === true` AND `sessionReplay.enabledOnGrail` absent or `false`.
+- **Mobile**: `sessionReplay.fullSessionReplay === true` AND `fullSessionReplayOnGrail` absent or `false`, **or** `sessionReplay.onCrash === true` AND `onCrashOnGrail` absent or `false`.
+
+Without the SR candidate rule, a frontend whose RUM is already on Grail is skipped and its Session Replay stays on classic. Read the Session Replay fields from the same per-frontend enablement object as the RUM fields. Classify a frontend as an SR candidate only from its own per-frontend record, because Step 6A patches that object and a frontend without one has nothing to patch. If a frontend has no per-frontend record and the env-level Session Replay values show it as pending, do not classify it as an SR candidate: list it for the user as a finding (env-level Session Replay defaults are out of scope for this flow).
+
 > **No per-frontend record — inherit env-level values**: if the Step 1 join finds no enablement record for a frontend (no per-frontend scope override exists in the Settings API), classify the frontend using the **env-level values read in Step 0** — not absent/false defaults. On a tenant where the env-level record has `rum.enabled=true` and `rum.enabledOnGrail=true`, these unmatched frontends are **Already on Grail** (they inherit the tenant default). Defaulting to `false` when no record is found will misclassify them as "RUM disabled" and generate incorrect deletion candidates.
 
 ### Step 3 — Check classic data for all non-Grail frontends
+
+*SR candidates skip this step — their RUM data is already on Grail.*
 
 > Run the Metrics API check on **both** Candidates and RUM-Disabled frontends. A Candidate with zero traffic is a better candidate for deletion than enablement — run Step 3 on everything to produce a single coherent plan.
 
@@ -181,7 +191,7 @@ GET /api/v2/metrics/query
 | Has traffic | RUM Disabled | Surface as unusual state — ask user intent |
 | No traffic (60d) | RUM Disabled | Propose deletion (action B) |
 
-### Step 4 — Check Session Replay status for Candidates
+### Step 4 — Check Session Replay status for Candidates and SR candidates
 
 Inspect the enablement object from Step 1 — no additional API call needed.
 
@@ -193,6 +203,8 @@ SR on Grail requires SR Classic to be enabled. If SR Classic is off, omit the SR
 
 - **Web**: if `sessionReplay.enabled === true` → flag `sessionReplay.enabledOnGrail: true` for PATCH.
 - **Mobile**: if `sessionReplay.fullSessionReplay === true` → flag `sessionReplay.fullSessionReplayOnGrail: true`; mirror `sessionReplay.onCrash` → `sessionReplay.onCrashOnGrail`.
+
+For **SR candidates**, only the Session Replay fields change. Leave the `rum` values as they are (RUM is already on Grail).
 
 ### Step 5 — Present classification summary and choose actions
 
@@ -206,12 +218,14 @@ Output the classification summary, then ask the user which actions to take.
 | Candidate — has traffic | — | — | — |
 | Candidate — no traffic (60d) | — | — | — |
 | Candidate — ⚠ Monaco-managed (skip) | — | — | — |
+| SR candidate — Session Replay not on Grail | — | — | n/a |
+| SR candidate — ⚠ Monaco-managed (skip) | — | — | n/a |
 | RUM disabled — has classic data | — | — | — |
 | RUM disabled — no classic data | — | — | — |
 | Deferred (Custom / Cordova) | — | — | — |
 
 **Actions:**
-- **(A) Enable Grail RUM** — for Candidates with traffic
+- **(A) Enable Grail RUM and Session Replay** — RUM for Candidates with traffic; Session Replay for Candidates and for SR candidates
 - **(B) Clean up inactive frontends** — delete frontends with no traffic (dead Candidates + RUM-disabled with no data)
 - **(C) Both**
 
@@ -229,6 +243,7 @@ Present the enablement plan:
 | App B | APPLICATION-xxx | Web | off | Inline code | Enable RUM on Grail (SR Classic off) — ⚠ redeploy snippet |
 | App C | APPLICATION-xxx | Mobile | on | n/a | Enable RUM + SR on Grail — redeployment required (SDK ≥ v8.309) |
 | App D | APPLICATION-xxx | Web | on | Code snippet | ⛔ Blocked — change injection format first (see below) |
+| App E | APPLICATION-xxx | Web | on | JavaScript tag | Enable SR on Grail only (RUM already on Grail) |
 
 The injection format is stored in the `builtin:rum.web.enablement` object already fetched in Step 1. Confirm the exact field name from a live Settings API response (look for `injectionMode` or similar).
 
@@ -288,6 +303,8 @@ Mobile (partial merge accepted):
 
 Include SR fields only if the corresponding Classic flags were `true` (Step 4).
 
+For **SR candidates**, keep the existing `rum` values unchanged and set only the Session Replay Grail flags. The web object is a full replacement, so include the current `rum` values as they are.
+
 ### Step 6B — Clean-up plan and execution
 
 *Skip if the user did not choose action B or C.*
@@ -333,6 +350,14 @@ fetch user.events, from: now() - 2h
 | summarize event_count = count()
 ```
 
+For frontends where Session Replay was enabled on Grail, also check that replays arrive. Replays exist only for sessions recorded after the change, so wait for new sessions first:
+
+```dql-template
+fetch user.replays, from: now() - 2h
+| filter frontend.name == "<frontend-name>"
+| summarize replay_count = count()
+```
+
 > **DQL file required**: inline DQL strings containing `.` in filter values fail (parser treats `.` as a field accessor). Write to a BOM-free file and run `dtctl query -f <file>`.
 >
 > **frontend.name format** for Dynatrace platform apps: `Dtp-App<appIdentifier>_<DisplayName>` — e.g., `Dtp-Appdynatrace.logs_Logs`. Confirm the exact value from the `smartscapeNodes` query result rather than constructing it manually.
@@ -341,6 +366,7 @@ If `event_count` is 0 after 30–60 minutes:
 - **Dev/test**: zero events are expected if no real traffic runs — confirm with the user before escalating.
 - **Web with agentless injection**: advise updating and redeploying the instrumentation snippet.
 - **Mobile**: redeployment or SDK update likely required.
+- **Replays** (`replay_count` is 0 although `event_count` is greater than 0): check the Session Replay capture rate (`sessionReplay.costAndTrafficControl`). It applies to the sessions that RUM analyzes, so a low value delays the first replays.
 - Refer to [Transition from RUM Classic](https://docs.dynatrace.com/docs/observe/digital-experience/rum/transition-from-rum-classic).
 
 ## Step 8 — Assess Group 3 (Enhanced) Upgrade Readiness
@@ -532,6 +558,7 @@ The verdict is ✅ only when the migration completeness table has **zero ✋ row
 - **Web (agentless/manual injection)**: update and redeploy the instrumentation snippet if OneAgent auto-update is not active.
 - **Config-as-code (Monaco / Terraform)**: update repository to set `rum.enabledOnGrail: true` (and SR fields) before the next pipeline run.
 - Monitor Experience Vitals after enablement to confirm data arrives within 30–60 minutes.
+- **Session Replay access**: users need IAM permissions to watch replays once Session Replay is on Grail. Grant the ready-made policy **Read User Replays** (`storage:user.replays:read`, `session-replay:resources:read`), and `session-replay:sessions:replay-without-masking` for users who may replay without playback masking. See [RUM permissions](https://docs.dynatrace.com/docs/observe/digital-experience/new-rum-experience/get-started/permissions).
 
 ## Outcome
 
@@ -539,6 +566,7 @@ The verdict is ✅ only when the migration completeness table has **zero ✋ row
 |---|---|---|---|---|
 | Shop Frontend | Web | Enabled | Enabled | Validated — events arriving |
 | Admin Panel | Web | Already enabled | — | Skipped |
+| Portal | Web | Already enabled | Enabled | RUM already on Grail; Session Replay switched on |
 | Legacy Portal | Web | — | — | Deleted (user confirmed) |
 | Mobile App | Mobile | Enabled | Enabled | Redeployment required |
 | Custom App | Custom | — | — | Deferred |

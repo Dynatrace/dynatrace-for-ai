@@ -30,6 +30,8 @@ before running hunt queries.
 Routing reminder:
 CVEs and MITRE TTPs are never searched in logs or spans.
 Route them to `dt-sec-insights` (`threat-intelligence.md`).
+A CVE id, and any exploit string, package name or alias derived from it (for example `${jndi:`, "log4shell"), is not a log or span search term.
+The logs and spans legs hunt only values the request or an ingested report supplied, plus the secondary IPs the mandatory extraction rollup derives from matches (SKILL.md BP #16, BP #12).
 
 ## Extraction from Unstructured Input
 

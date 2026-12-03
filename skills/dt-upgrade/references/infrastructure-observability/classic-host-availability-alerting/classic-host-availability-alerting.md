@@ -60,8 +60,12 @@ The classic behavior lives in `builtin:anomaly-detection.infrastructure-hosts`
    [Stale overrides](#stale-overrides).
 4. Work out the effective setting of the remaining scopes and the detectors and exclusions they
    need, using the [mapping](#migration-mapping) and [scoping](#scoping) rules below.
-5. Ask the customer which `actor` the detectors should run as: a service user (recommended for a
-   long-lived detector) or the current user. Do not choose for them.
+5. Ask the customer for the service user the detectors should run as, and use its UUID as the
+   `actor`. Do not choose one for them. A regular user, including the current user, is rejected on
+   at least one tenant with `executionSettings/actor: Provided actor is not a valid service user
+   or access is restricted`, and omitting the actor gives the same error. Per Dynatrace
+   documentation, the service user needs read access to the Grail data the detector queries and
+   `davis:analyzers:execute`.
 6. Present the proposed custom alerts, their exclusions, the coverage gaps, and the actor, and ask
    for confirmation before creating anything.
 7. Create the custom alerts from the [YAML](#detector-yaml) below and apply each:
@@ -79,6 +83,12 @@ The classic behavior lives in `builtin:anomaly-detection.infrastructure-hosts`
    false` at every scope that has an object. Classic detection is on by default, so when no
    `environment` object exists, also create one with `enabled: false`; otherwise the defaults stay
    active. Do not delete the objects. That is a separate step and needs its own approval.
+   `onGracefulShutdowns` has a schema precondition: it is valid only while `enabled` is `true`.
+   Turning an object off while it holds `ALERT_ON_GRACEFUL_SHUTDOWN` is rejected with a 400
+   ("Validation failed for 1 Validators", no field named). Tested on one host object: the same
+   update succeeds if the field is dropped or set to `DONT_ALERT_ON_GRACEFUL_SHUTDOWN`, and an
+   object that is already disabled accepts either value. So in the disable body, drop the field
+   or set it to the default. Back up the original first, because the `ALERT_…` choice is lost.
 
 ### Coverage check
 
@@ -300,7 +310,7 @@ creates from the templates. A field-by-field diff of the stored objects differed
 |---|---|---|
 | `<query>` | first query above | second query above |
 | `<event description>` | `Host or monitoring unavailable due to connectivity issues or server outage` | `Host or monitoring unavailable due to connectivity issues, server outage or a graceful shutdown` |
-| `<actor>` | UUID of the service user or user the customer chose in step 5 | same |
+| `<actor>` | UUID of the service user the customer chose in step 5 | same |
 
 The app gives both detectors the title `Host or monitoring unavailable`. Title the second
 `Host or monitoring unavailable (including graceful shutdowns)` so the two can be told apart. When

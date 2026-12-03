@@ -28,8 +28,7 @@ false "Hub-managed" read -- see the script for details.
 
 > **REQUIRED:** Load [extension-min-version.csv](extension-min-version.csv)
 > before comparing versions -- it is the authoritative per-extension minimum
-> version table. It currently carries one worked example row; the full set
-> is still being filled in. Do not duplicate its contents
+> version table. Do not duplicate its contents
 > as a markdown table here -- keeping the same lookup data in both a data
 > file and a markdown table has caused real drift bugs.
 
@@ -235,11 +234,12 @@ its developer.
 2. **Compare each installed version against the minimum-version table.**
    Load [extension-min-version.csv](extension-min-version.csv) (see the
    `> **REQUIRED:**` note above) and look up each extension by ID. If it's
-   not yet in the table, say so explicitly rather than assuming compliance --
-   the table is still being populated. Compare against the **active**
-   version, not just the highest installed one -- an extension can have a
-   newer version uploaded but never activated, which still leaves it
-   non-compliant.
+   not in the table, say so explicitly rather than assuming compliance.
+   Compare against the **active** version, not just the highest installed
+   one -- an extension can have a newer version uploaded but never activated,
+   which still leaves it non-compliant. If the min version entry starts with
+   Deprecated:, don't compare, report it and recommend migrating to the named
+   extension.
 
 3. **Hub extensions below the threshold** -- three equivalent paths, in order
    of how much the skill can do without the customer:

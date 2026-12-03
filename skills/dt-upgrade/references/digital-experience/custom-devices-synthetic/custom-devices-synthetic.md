@@ -16,7 +16,7 @@ Three complementary approaches — use them together for full network observabil
 | ICMP Monitor | Host/IP reachability via ping | `MULTIPROTOCOL_MONITOR-` (current); `NETWORK_AVAILABILITY_MONITOR-` when using dtctl/Settings API |
 | TCP Monitor | Port availability via TCP connection attempt | `MULTIPROTOCOL_MONITOR-` (current); `NETWORK_AVAILABILITY_MONITOR-` when using dtctl/Settings API |
 
-> **Smartscape status:** The `NETWORK_AVAILABILITY_MONITOR` Smartscape node type and the `dt.smartscape.network_availability_monitor` signal dimension may not be available on all tenants yet. Classic entity queries use `dt.entity.multiprotocol_monitor` and the `MULTIPROTOCOL_MONITOR-` entity ID prefix; use the Smartscape dimension only when confirmed available on the target tenant. See [`entity-synthetic`](../entity-queries/entity-synthetic.md) for the classic → Smartscape mapping table and dual-mode query patterns.
+> **Smartscape status:** The `NETWORK_AVAILABILITY_MONITOR` Smartscape node type and the `dt.smartscape.network_availability_monitor` signal dimension may not be available on all tenants yet. Classic entity queries use `dt.entity.multiprotocol_monitor` and the `MULTIPROTOCOL_MONITOR-` entity ID prefix; use the Smartscape dimension only when confirmed available on the target tenant. See [`entity-synthetic`](../entity-synthetic/entity-synthetic.md) for the classic → Smartscape mapping table and dual-mode query patterns.
 
 
 ## Extension Architecture
@@ -1124,9 +1124,9 @@ A `MULTI_PROTOCOL` monitor is fully replaced when a corresponding `NETWORK_AVAIL
 
 ## References
 
-- [`custom-devices.md`](custom-devices.md) — Custom devices (entity API) migration overview; parent reference for this guide
+- [`custom-devices.md`](../../platform/custom-devices/custom-devices.md) — Custom devices (entity API) migration overview; parent reference for this guide
 - `dt-obs-extensions` — Extension status, DEC error codes, monitoring configuration troubleshooting
 - `dt-alerting` — Anomaly detector setup and notification routing for availability alerts
 - `dt-dql-essentials` — DQL syntax reference for building custom availability queries
 - `dt-obs-hosts` — Host-level metrics for machines also monitored by SNMP (correlation)
-- [`entity-synthetic`](../entity-queries/entity-synthetic.md) — Migrate classic synthetic monitoring entity queries to Smartscape-based equivalents
+- [`entity-synthetic`](../entity-synthetic/entity-synthetic.md) — Migrate classic synthetic monitoring entity queries to Smartscape-based equivalents

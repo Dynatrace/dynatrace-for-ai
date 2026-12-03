@@ -28,7 +28,7 @@ maintenance.is_under_maintenance != true
 
 A migration that recreates windows but skips this step will leave the customer receiving notifications they previously did not get. Always call this out.
 
-> **Scope**: This guide covers maintenance windows filtered to general infrastructure entities (hosts, process groups, services, etc.). For windows scoped to synthetic entity types (`SYNTHETIC_TEST`, `SYNTHETIC_TEST_STEP`, `HTTP_CHECK`, `HTTP_CHECK_STEP`, `SYNTHETIC_LOCATION`, `EXTERNAL_SYNTHETIC_TEST`, `EXTERNAL_SYNTHETIC_TEST_STEP`), follow [`classic-maintenance-windows-synthetic.md`](classic-maintenance-windows-synthetic.md) instead.
+> **Scope**: This guide covers maintenance windows filtered to general infrastructure entities (hosts, process groups, services, etc.). For windows scoped to synthetic entity types (`SYNTHETIC_TEST`, `SYNTHETIC_TEST_STEP`, `HTTP_CHECK`, `HTTP_CHECK_STEP`, `SYNTHETIC_LOCATION`, `EXTERNAL_SYNTHETIC_TEST`, `EXTERNAL_SYNTHETIC_TEST_STEP`), follow [`classic-maintenance-windows-synthetic.md`](../../digital-experience/classic-maintenance-windows-synthetic/classic-maintenance-windows-synthetic.md) instead.
 
 ### Which windows are migratable
 
@@ -57,6 +57,8 @@ Expired past windows can be ignored — and in fact **cannot** be migrated: the 
 > **⚠️ Schema presence is not a functionality signal.** Two enforcement capabilities live under `objectScopes` — `suppressProblems` and `syntheticMonitors`. Either may appear in a given environment's schema, and setting it will be accepted. **Neither is functional at the time of writing, and there is no way to test whether it works.** Presence in the schema tells you the field exists, nothing more.
 >
 > Treat both as non-functional until **this document explicitly says otherwise**. Do not infer availability from a schema dump or a successful write.
+>
+> **Disabling synthetic monitor execution, disabling problem detection and suppressing alerting are not yet available in gen3 maintenance windows.**
 
 Check which fields the environment accepts, so you know what you are permitted to set:
 
@@ -89,9 +91,14 @@ Four other migrations gate this one. Each can block windows regardless of how st
 | Management zones → segments | Windows filtered by `managementZones`. The zone name is not usable in a gen3 filter; you need the segment or primary field that migration established. | [`management-zones.md`](../../platform/management-zones/management-zones.md) |
 | Classic tags → primary tags | Windows filtered by `entityTags`. Classic tags are not primary tags, and the ones still visible on pre-upgrade data disappear at upgrade — see [Filters](#filters). | [`autotagging.md`](../../platform/autotagging/autotagging.md) |
 | Problem notifications → workflows | Disabling the classic windows at all — see below. | [`alerting-and-problem-notifications.md`](../../platform/alerting-and-problem-notifications/alerting-and-problem-notifications.md) |
-| 3rd-party (external) monitors → Grail events ingest | Windows scoped to `EXTERNAL_SYNTHETIC_TEST` / `EXTERNAL_SYNTHETIC_TEST_STEP`. Until the integration has moved off the v1 `ext/tests` API there is no Grail data for the filter to match. If the customer does not want to migrate the monitors first, see the `matchesValue(dt.smartscape.ext_test, "*")` fallback in [`classic-maintenance-windows-synthetic.md`](classic-maintenance-windows-synthetic.md#step-2-check-blockers-before-building-anything). | [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) |
+| 3rd-party (external) monitors → Grail events ingest | Windows scoped to `EXTERNAL_SYNTHETIC_TEST` / `EXTERNAL_SYNTHETIC_TEST_STEP`. Until the integration has moved off the v1 `ext/tests` API there is no Grail data for the filter to match. If the customer does not want to migrate the monitors first, see the `matchesValue(dt.smartscape.ext_test, "*")` fallback in [`classic-maintenance-windows-synthetic.md`](../../digital-experience/classic-maintenance-windows-synthetic/classic-maintenance-windows-synthetic.md#step-2-check-blockers-before-building-anything). | [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) |
 
-> **Migrate management zones to segments first, then use the segments in maintenance windows.** A window filtered by `managementZones` cannot be recreated until [`management-zones.md`](../../platform/management-zones/management-zones.md) has turned each zone into a segment; the gen3 window then filters on that segment's criteria. If the customer does not want to migrate management zones first, see [Management zones without a prior zone migration](#management-zones-without-a-prior-zone-migration). The same order applies to 3rd-party monitors: migrate them with [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) first, then recreate the windows that cover them.
+> **Segments must exist before you migrate any window filtered by `managementZones`.** Gen3 maintenance windows do not accept management zones. Use segments in their place. Before migrating these windows, get a segment for every zone they reference in one of two ways:
+>
+> 1. **Migrate the management zones to segments.** Follow [`management-zones.md`](../../platform/management-zones/management-zones.md). The gen3 window then filters on the `includes` criteria of the segment that replaced each zone. This is the recommended path.
+> 2. **Create the segments manually.** If the customer does not want to migrate management zones first, create a segment per zone by hand and reference it in the window. See [Management zones without a prior zone migration](#management-zones-without-a-prior-zone-migration).
+>
+> If neither has been done, the window is blocked. Do not derive an ad-hoc filter from the zone rules instead. The same order applies to 3rd-party monitors: migrate them with [`ext-monitors-migration.md`](../../digital-experience/ext-monitors-migration/ext-monitors-migration.md) first, then recreate the windows that cover them.
 
 > **Problem notification migration must be complete before step 11.**
 > Suppression during a gen3 window only happens because the consumer of the problem filters on `maintenance.is_under_maintenance`. A Workflow problem trigger can do that. A classic `builtin:problem.notifications` entry cannot — neither it nor the `builtin:alerting.profile` it references accepts a DQL predicate, so there is nowhere to put the condition.
@@ -273,9 +280,9 @@ There is **no** `monitor.id`, `monitor.name`, `pg.tag` or `security.context` fie
 
 #### Management zones without a prior zone migration
 
-If the customer does not want to migrate management zones first, migrate the window anyway and let a segment do the scoping:
+If the customer does not want to migrate management zones first, create the segments manually before migrating the window, and let a segment do the scoping in place of the management zone:
 
-1. Create a segment for the zone, or reuse one that already covers it. Its `includes` criteria select what the zone selected.
+1. Create a segment for the zone by hand, or reuse one that already covers it. Its `includes` criteria select what the zone selected.
 2. In the gen3 window, reference that segment in the schema's segment property, and set `filter: "*"`. The segment narrows the window. The filter adds no further restriction. Take the property name and format from the schema dump (see [Gen3 schema](#gen3-schema)). Do not guess it.
 3. Tell the customer that this window's scope now depends on that segment, and that the segment must be kept in line with the zone until the management zone migration happens.
 
@@ -375,6 +382,8 @@ So for every tag-scoped window, check whether a primary tag or primary field alr
 
 That work is the tagging migration itself, not something to solve inside this one: see [`autotagging.md`](../../platform/autotagging/autotagging.md) for classic auto-tags → static tagging at source, and the OpenPipeline enrichment path in [`management-zones.md`](../../platform/management-zones/management-zones.md) for tags that have to be applied in the pipeline. Push the customer toward real primary tag coverage rather than improvising a filter from the classic tags still visible on their data pre-upgrade.
 
+Synthetic monitors are the exception: their primary tags are set on the monitor itself, through the `primaryGrailTags` field of the Synthetic API v2. Before migrating a tag-scoped window that covers monitors, ask the customer whether they want primary GRAIL tags added to the monitors, based on their classic tags. Change the monitors only if they agree. Both the tagging procedure and the alternative are described in [`classic-maintenance-windows-synthetic.md`, Step 3](../../digital-experience/classic-maintenance-windows-synthetic/classic-maintenance-windows-synthetic.md#step-3-add-primary-grail-tags-to-tag-scoped-monitors).
+
 #### Tags without primary tag coverage
 
 If the customer does not want to migrate classic tags to primary tags first, or the entities (for example, synthetic monitors) have no primary tags yet, migrate the window anyway with the classic tag key and a wildcard value:
@@ -400,7 +409,7 @@ Verify coverage as for any other window (see [Validation](#validation)).
 | `generalProperties.name` | `name` |
 | `generalProperties.description` | `description` |
 | `enabled` | `enabled` |
-| `generalProperties.disableSyntheticMonitorExecution: true` | `objectScopes.syntheticMonitors.disableSyntheticMonitors: true` + `objectScopes.syntheticMonitors.disableSyntheticMonitorFilter` — property rules in [`classic-maintenance-windows-synthetic.md`, Step 6](classic-maintenance-windows-synthetic.md#step-6-decide-on-monitor-execution); **not functional yet**; monitors keep executing. Automate enable/disable around the window in the meantime |
+| `generalProperties.disableSyntheticMonitorExecution: true` | `objectScopes.syntheticMonitors.disableSyntheticMonitors: true` + `objectScopes.syntheticMonitors.disableSyntheticMonitorFilter` — property rules in [`classic-maintenance-windows-synthetic.md`, Step 6](../../digital-experience/classic-maintenance-windows-synthetic/classic-maintenance-windows-synthetic.md#step-6-decide-on-monitor-execution); **not functional yet**; monitors keep executing. Automate enable/disable around the window in the meantime |
 
 Note that `disableSyntheticMonitorFilter` is a **second, independent filter**. The top-level `filter` drives enrichment; `disableSyntheticMonitorFilter` selects which monitors to pause. In classic, one scope drove both effects — so the same scope usually has to be expressed twice.
 
@@ -698,7 +707,7 @@ Migration is complete when:
 - **Each gen3 window has been confirmed to match the intended entities** — not merely to have been created
 - **Workflow problem triggers and alert-routing rules carry `maintenance.is_under_maintenance != true`** wherever the classic window previously suppressed alerting. Without this the customer will receive notifications they did not receive before.
 - Windows blocked on prerequisites (primary tags, segments, scheduling rules) are recorded and handed back to the customer as explicit follow-up work
-- **The customer has been told, explicitly, that problems are still created and alerted on during maintenance and that synthetic monitors still execute** — because `objectScopes.suppressProblems` and `objectScopes.syntheticMonitors` are not functional yet, regardless of whether the schema accepts them
+- **The customer has been told, explicitly, that problems are still created and alerted on during maintenance and that synthetic monitors still execute** — because `objectScopes.suppressProblems` and `objectScopes.syntheticMonitors` are not functional yet, regardless of whether the schema accepts them. Disabling synthetic monitor execution, disabling problem detection and suppressing alerting are not yet available in gen3 maintenance windows
 
 ## References
 
@@ -708,7 +717,7 @@ Migration is complete when:
 - [Use maintenance window data in Grail](https://docs.dynatrace.com/docs/shortlink/use-maintenance-window-data-grail) — confirms gen3 windows enrich rather than suppress, and documents the `maintenance.is_under_maintenance != true` workflow filter
 - [Semantic dictionary — primary Grail fields](https://docs.dynatrace.com/docs/shortlink/semantic-dictionary-primary-grail-fields) — the fields offered as filter suggestions
 - [Primary tags](https://docs.dynatrace.com/docs/shortlink/primary-tags#tags) — `primary_tags.*` convention and how primary tags are derived
-- [`classic-maintenance-windows-synthetic.md`](classic-maintenance-windows-synthetic.md) — Migration guide for maintenance windows scoped to synthetic monitors (`SYNTHETIC_TEST`, `SYNTHETIC_TEST_STEP`, `HTTP_CHECK`, `HTTP_CHECK_STEP`, `SYNTHETIC_LOCATION`, `EXTERNAL_SYNTHETIC_TEST`, `EXTERNAL_SYNTHETIC_TEST_STEP`); filter mapping, phase requirements, and payload shape differ from the general guide above
+- [`classic-maintenance-windows-synthetic.md`](../../digital-experience/classic-maintenance-windows-synthetic/classic-maintenance-windows-synthetic.md) — Migration guide for maintenance windows scoped to synthetic monitors (`SYNTHETIC_TEST`, `SYNTHETIC_TEST_STEP`, `HTTP_CHECK`, `HTTP_CHECK_STEP`, `SYNTHETIC_LOCATION`, `EXTERNAL_SYNTHETIC_TEST`, `EXTERNAL_SYNTHETIC_TEST_STEP`); filter mapping, phase requirements, and payload shape differ from the general guide above
 - [`management-zones.md`](../../platform/management-zones/management-zones.md) — Management zone migration; prerequisite for any window filtered by `managementZones`, and the source of the segment or primary field to filter on
 - [`autotagging.md`](../../platform/autotagging/autotagging.md) — Classic auto-tags → primary tags; prerequisite for any window filtered by `entityTags`
 - [`alerting-and-problem-notifications.md`](../../platform/alerting-and-problem-notifications/alerting-and-problem-notifications.md) — Problem-notification migration to Workflows; where maintenance-aware alerting is actually configured

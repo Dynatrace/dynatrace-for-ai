@@ -34,9 +34,10 @@ fetch user.events, from: now() - 2h
 | filter frontend.name == "my-frontend"
 | filter characteristics.has_page_summary
 | filter page.name == "/checkout"
+| fieldsAdd ttfb_ms = toDouble(web_vitals.time_to_first_byte) / toDouble(1ms)
 | summarize
-    avg_ttfb = avg(web_vitals.time_to_first_byte),
-    p75_ttfb = percentile(web_vitals.time_to_first_byte, 75),
+    avg_ttfb_ms = avg(ttfb_ms),
+    p75_ttfb_ms = percentile(ttfb_ms, 75),
     by: {page.name}
 ```
 
@@ -47,13 +48,13 @@ fetch user.events, from: now() - 2h
 | filter frontend.name == "my-frontend"
 | filter characteristics.has_request
 | filter isNull(performance.incomplete_reason)
-| fieldsAdd ttfb = performance.response_start - performance.start_time
+| fieldsAdd ttfb_ms = toDouble(performance.response_start - performance.start_time) / toDouble(1ms)
 | summarize
-    avg_ttfb = avg(ttfb),
-    p75_ttfb = percentile(ttfb, 75),
+    avg_ttfb_ms = avg(ttfb_ms),
+    p75_ttfb_ms = percentile(ttfb_ms, 75),
     avg_duration = avg(duration),
     by: {url.domain, url.path}
-| sort p75_ttfb desc
+| sort p75_ttfb_ms desc
 | limit 20
 ```
 

@@ -264,16 +264,17 @@ fetch dt.system.events, from: -7d
    compute a per-second/per-minute rate from any raw `count()`. See
    [query-cost-attribution.md § Single-Query Details](references/query-cost-attribution.md#single-query-details)
    and [workflow-total-cost.md § How Often Did the Workflow Run](references/workflow-total-cost.md#how-often-did-the-workflow-run).
-7. **Never use entity-model functions** — `entityName()` (and any function that
-   takes a `dt.entity.*` field to resolve entity metadata) is deprecated.
-   Present raw `dt.entity.*` IDs (e.g. `HOST-1A2B3C`) in results. Grouping or
-   counting on the ID (`by: {dt.entity.host}`, `countDistinct(dt.entity.host)`)
-   is fine — that uses the ID as a plain value. See
+7. **Never use classic entity-model functions** — `entityName()` and
+   `entityAttr()` are deprecated. Resolve names with `getNodeName()` on the
+   typed `dt.smartscape.*` or `dt.entity.*` field after aggregation, falling
+   back to the ID when the name is null. Grouping or
+   counting on the ID (`by: {dt.smartscape.host}`, `countDistinct(dt.smartscape.host)`)
+   is fine. See
    [entity-cost-drilldown.md § Entity IDs in Results](references/entity-cost-drilldown.md#entity-ids-in-results).
 
 ## Limitations
 
-- **No universal usage field** — each event type uses a different billed unit. Cannot sum across categories without cost normalization.
+- **No universal usage field** — each event type uses a different billed unit and some (Security Posture Management, Automation Workflow) have no billed field and are metered by counting. Cannot sum across categories without cost normalization.
 - **Normalization weights ≠ contract rates** — see [Cost Ranking Rules](#cost-ranking-rules). Rankings are relative; for authoritative figures use Account Management.
 - **Included volume** — Metrics/Traces Ingest include a host baseline (≈14 days max). See [billing-capabilities.md § Included Volume](references/billing-capabilities.md#included-volume).
 - **Cost attribution is optional** — only populated when configured; Retention events often lack entity references.

@@ -55,6 +55,8 @@ That single command covers the checks that matter: dtctl version, config file va
 | dtctl is installed and configured | `dtctl doctor` | Stop. Ask the user to install or configure it — do not fall back to hand-rolled curl calls against an unverified URL |
 | The context points at the intended environment | `dtctl config current-context` | Stop and confirm with the user. Running an upgrade against the wrong tenant is the worst failure mode this skill has |
 
+If the scope includes anomaly detectors, host availability alerts or RUM frontend alerts, also ask for a **service user** now, before planning. These objects run as an `actor`, and the current user is not a safe default: a regular user's UUID was rejected for `builtin:davis.anomaly-detectors`. Planning around the current user blocked three tasks until a service user was supplied. Record the service user's UUID (not its email-style login) in the spec, with the permissions it needs (see [alerting-and-problem-notifications.md](platform/alerting-and-problem-notifications/alerting-and-problem-notifications.md)).
+
 Report what you verified and against which environment before moving on. If the user is working from an upgrade folder with no dtctl context configured, ask which environment to target rather than guessing from a URL in the conversation.
 
 ### Spec template
@@ -274,7 +276,7 @@ Artifacts: <spec path>, <plan path>, <config file paths>
 
 A query returns nothing, a POST is rejected, a migrated dashboard renders empty, an alert stops firing. Find the cause before changing anything.
 
-**Step A — Investigate.** Read the whole error, including the response body; the settings API names the offending field and constraint. Reproduce it. Check what changed — the last config you applied, a permission, a tenant setting. In a multi-hop path (query → entity model → dashboard tile), check each hop's output rather than guessing which one is wrong.
+**Step A — Investigate.** Read the whole error, including the response body; the settings API names the offending field and constraint. Reproduce it. Check what changed — the last config you applied, a permission, a tenant setting. In a multi-hop path (query → entity model → dashboard tile), check each hop's output rather than guessing which one is wrong. Optionally, if the error text does not name the cause, ask the Dynatrace MCP (`ask-dynatrace-docs`) what it means before changing the payload, and confirm its answer on the tenant (see Stage 4 in `SKILL.md`).
 
 **Step B — Compare.** Find a working example: another object of the same type in this tenant, or the worked example in the area's reference file. List every difference between it and the broken one, however small.
 

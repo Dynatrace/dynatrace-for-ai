@@ -16,4 +16,4 @@ The classic entity API is deprecated. Custom devices created through the entity 
 
 ## References
 
-- [`custom-devices-synthetic.md`](custom-devices-synthetic.md) — SNMP custom device monitoring via the SNMP extension; migration of ICMP/TCP `MULTI_PROTOCOL` monitors with `targetFilter` to `NETWORK_AVAILABILITY` monitors with static host targeting (dtctl/Settings API) or `MULTI_PROTOCOL` monitors with explicit `targetList` (Environment API v2)
+- [`custom-devices-synthetic.md`](../../digital-experience/custom-devices-synthetic/custom-devices-synthetic.md) — SNMP custom device monitoring via the SNMP extension; migration of ICMP/TCP `MULTI_PROTOCOL` monitors with `targetFilter` to `NETWORK_AVAILABILITY` monitors with static host targeting (dtctl/Settings API) or `MULTI_PROTOCOL` monitors with explicit `targetList` (Environment API v2)

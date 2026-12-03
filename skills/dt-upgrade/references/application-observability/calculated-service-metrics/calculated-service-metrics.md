@@ -156,7 +156,23 @@ Known limits:
 - **A valid processor can still produce different numbers.** Counts come out lower than the
   classic metric, because spans are sampled and a classic metric was computed on every request;
   averages match closely. Compare the new metric against the classic one over the same timeframe
-  before switching a consumer over.
+  before switching a consumer over. Compare per service over a window in which both series were
+  running, and do not disable the classic metric until the numbers agree. The two metrics have
+  different keys (`migrated.` prefix), so they can run side by side without a collision. A
+  request-count metric came within 15% per service once both series covered the same window.
+- **A CPU-time metric needs a unit conversion.** The classic `CPU_TIME` is in microseconds, but
+  the span field `span.timing.cpu` is in nanoseconds. Extracted directly, the migrated metric was
+  exactly 1000 times the classic series on every service of a test tenant. The generator now
+  writes a companion processor, `<metric key>.prerequisite.json` (a DQL processor with
+  `fieldsAdd c2t_cpu_time_us = span.timing.cpu / 1000`, same matcher), and the metric processor
+  extracts from `c2t_cpu_time_us`. Put the companion in the same pipeline, before the metric
+  processor; without it the metric is empty. After doing the same by hand on the test tenant the
+  ratio was 1.0 on three services and 0.97 on the busiest, which fits span sampling. The generated
+  pair itself has only been checked by unit tests, not applied to a tenant.
+- **Routing entry spans to a custom spans pipeline did not change service metrics.** On a test
+  tenant, routing all entry spans of three namespaces to a custom spans pipeline left
+  `dt.service.request.count` per namespace at its earlier level. Still compare before and after,
+  because the reference does not guarantee it.
 
 ## Outputs
 

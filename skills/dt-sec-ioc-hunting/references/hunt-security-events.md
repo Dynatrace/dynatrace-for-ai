@@ -78,7 +78,7 @@ The IoC-filter clauses are owned by this file:
 - Domains/URLs → `contains(url.full|url.domain|server.address, …, caseSensitive:false)` / `contains(url.full|url.path, …)`
   clauses (never `lower()` on the field) (see § Domain / URL variant below).
 
-Default window: `from:now()-2h`. On zero rows, re-run automatically at `from:now()-24h` (no approval needed) and report both windows; going beyond 24h needs approval.
+Default window: `from:now()-2h`. On zero rows, re-run automatically at `from:now()-24h` (no approval needed) and report both windows. Detections are low-volume, so a wider window (for example 7d) or one tied to the hunt (the report date, an event anchor) is fine without approval; state the window used.
 
 **Placeholders** (substitute before running; the template is executable afterwards):
 
@@ -245,6 +245,13 @@ affected_entity.id}` dedup, `OPEN` resolution) are owned by `dt-sec-insights`
 `in(vulnerability.references.cve, array("<cve1>", "<cve2>"))` and the
 `affected_entity`-keyed rollup.
 
+**Two sources, always both.** A CVE hunt queries Dynatrace RVA (this section's rollup) **and** third-party
+scanner findings (§ External scanner findings below) in the same turn. Runtime vulnerabilities may also be
+reported by vendors such as Snyk, Qualys, Tenable or Sonatype, and the RVA scope `event.provider=="Dynatrace"`
+does not see them, so an RVA-only run can report a false "not exposed". RVA zero rows is not a clean zero until
+the external rollup has also completed. Report the two sources separately and never add their counts into one
+entity count: the same workload can appear in both.
+
 Scope with `event.provider`, **never** a default `dt.system.bucket` filter: security events land in the
 default bucket `default_security` (the name varies per tenant), but users can route them to any custom bucket, and a
 wrong bucket silently returns zero rows after scanning ~1 record — a false "no CVE match". Filter by bucket only when the user explicitly names one.
@@ -268,9 +275,11 @@ fetch security.events, from:now()-30m
 | filter vulnerability.resolution.status == "OPEN"
 | filter in(vulnerability.references.cve, array("<cve1>", "<cve2>"))
 | summarize by:{affected_entity.id, affected_entity.name,
-                davis_risk=vulnerability.davis_assessment.level},
+                risk_level=vulnerability.risk.level},
   {
     vulnerabilitiesCount = countDistinctExact(vulnerability.id),
+    risk_score = takeMax(vulnerability.risk.score),
+    cvss_base_score = takeMax(vulnerability.cvss.base_score),
     vulnerabilities = collectDistinct(vulnerability.title, maxLength:100),
     CVEs = arrayRemoveNulls(collectDistinct(vulnerability.references.cve, expand:true, maxLength:100)),
     vulnerable_components      = collectDistinct(affected_entity.vulnerable_component.package_name, maxLength:100),
@@ -288,10 +297,76 @@ The rollup is keyed on `affected_entity.id` **and** `affected_entity.name`, so e
 for the report's `name (ID)` list (`exposure-scoring.md` § Section 6 entity rendering). Render all
 rows; the 200-row `limit` is the only cap.
 
+**Severity:** report `risk_level` and `risk_score` (`vulnerability.risk.level` / `.score`, the Dynatrace
+contextual assessment) as the entity's risk. `cvss_base_score` is the raw CVSS and is context only: label
+it "CVSS base score", and never derive a level from it (CVSS 7.5 can be a MEDIUM risk with score 4.3).
+Do not take the risk from Dynatrace-provider `VULNERABILITY_FINDING` events: their `dt.security.risk.*`
+mirrors CVSS, not this assessment.
+
 `maxLength:` on every `collect*` call is required to bound row size on high-fanout
 entities. Omit any collector class with no values in your environment (they are
 harmlessly null when absent, e.g. `k8s.*` outside Kubernetes, `reachable_data_assets`
 when Davis data-flow is not configured).
+
+## External scanner findings (same CVEs)
+
+The second source of the CVE step: ingested `VULNERABILITY_FINDING` events from third-party scanners
+(field semantics and the double-counting guard are owned by `dt-sec-insights`
+`vulnerabilities-external.md` and `all-security-events.md`). Run it together with the RVA rollup above, with the
+same CVE list.
+
+- **Window:** `from:now()-24h`, the documented default for cross-provider summaries. External findings are
+  one-shot events re-reported on each scan, not a 30m snapshot. "Resolved" is not modeled, so a row means
+  "reported by that provider in the window": say so, and do not call it open. Zero rows at 24h is a valid
+  no-match for the window; widening follows `timeframe-gating.md`.
+- **Scope:** `filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"`, never a
+  `dt.system.bucket` filter.
+- **Guard:** the identity guard `isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id)`,
+  not the nine-field SD guard. The nine fields are the contract of the Vulnerabilities app. A hunt looks beyond
+  what that app shows, and the full guard drops whole providers that leave one of them null (Amazon ECR leaves
+  `finding.type` null, Microsoft Defender for Cloud `finding.title`), which would turn a real finding into a
+  false "not exposed". The identity guard keeps the three fields that the `dedup` and the rows need, the same
+  guard that `dt-sec-insights` uses for its distinct-vulnerability rankings. The `dedup` key here also carries
+  `event.provider` and `product.name`, unlike those rankings: a hunt reports which source saw the CVE, so two
+  scanners reporting the same object and CVE must both stay visible. Like those rankings it keeps
+  `component_version` (`component.version`), so two vulnerable versions of one package on one object stay two
+  findings.
+- **Reading the rows:** `object.type` says what the finding is on. A `HOST` object is running infrastructure.
+  A container-image, `CODE_ARTIFACT` or repository object is a build- or registry-time finding and is not, by
+  itself, evidence the component runs: registry scanners also report images that were never deployed. Treat an
+  image as running only once `external-finding-verification.md` ties its digest to a running container. Report
+  `object.type` per row. To map findings to runtime entities,
+  load `dt-sec-contextualization` `external-finding-verification.md`; do not sum external objects with RVA
+  entities.
+
+**Placeholders:** `<cve1>`, `<cve2>`: the same upper-case CVE identifiers as the RVA template, one element each
+of a single `in(vulnerability.references.cve, array(...))` clause; split very large lists into chunks. In a
+report-driven hunt the list is the report CVEs matched by either join (RVA or external, their union), never only
+the RVA-matched ones: a CVE that only a scanner reports still needs this rollup, and a report CVE counts as
+"no match in either source" only when neither source matched it.
+
+```dql-template
+fetch security.events, from:now()-24h
+| filter event.type == "VULNERABILITY_FINDING"
+| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
+| filter in(vulnerability.references.cve, array("<cve1>", "<cve2>"))
+// Identity guard (hunt) - not the nine-field SD guard: Amazon ECR leaves finding.type null
+| filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id)
+| fieldsAdd component_name = coalesce(software_component.name, component.name), component_version = component.version
+| dedup {event.provider, product.name, object.id, vulnerability.id, component_name, component_version}, sort:{timestamp desc}
+| summarize {
+    findings = count(),
+    CVEs = arrayRemoveNulls(collectDistinct(vulnerability.references.cve, expand:true, maxLength:100)),
+    titles = collectDistinct(finding.title, maxLength:100),
+    components = collectDistinct(component_name, maxLength:100),
+    lastReported = takeMax(timestamp)
+  }, by:{event.provider, product.name, object.id, object.name, object.type, risk_level=dt.security.risk.level}
+| sort findings desc
+| limit 200
+```
+
+Render the rows as `object.name (object.id)`, grouped by `event.provider`, after the RVA entities and under a
+heading that names the source. The 200-row `limit` is the only cap.
 
 ## Report-driven correlation (join form)
 
@@ -315,10 +390,12 @@ fields on the report side (all null on `THREAT_REPORT`).
 ### Report CVEs → vulnerabilities
 
 "Am I running anything with a CVE named in recent threat intel?" — join report CVEs to
-`VULNERABILITY_FINDING` (external scanners) on the CVE:
+`VULNERABILITY_FINDING` (external scanners) on the CVE. The outer fetch is the expensive scan, so it keeps
+the external-scanner window of 24h; the 7d applies only to the small `THREAT_REPORT` subquery (a 7d outer
+fetch of `VULNERABILITY_FINDING` multiplies the scanned volume):
 
 ```dql
-fetch security.events, from:now()-7d
+fetch security.events, from:now()-24h
 | filter event.type == "VULNERABILITY_FINDING"
 | filter isNotNull(vulnerability.references.cve)
 | expand cve = vulnerability.references.cve
@@ -492,10 +569,14 @@ the window used; apply the widening rule in § Default Timeframe and Widening.
 ## Default Timeframe and Widening
 
 - Detections default `from:now()-2h`; on zero rows, re-run automatically at `from:now()-24h`
-  (no approval needed) and report both windows. Going beyond 24h needs approval.
+  (no approval needed) and report both windows. Going wider (for example 7d) or using a window tied to
+  the hunt is also fine for detections, without approval; state the window used.
 - Vulnerabilities (RVA) are a state snapshot — `from:now()-30m` captures the latest reported
   state per entity, so zero rows on the 30m snapshot **is** a valid no-exposure result for
   Dynatrace RVA findings. Do not widen it.
+- CVE step windows are fixed: RVA `from:now()-30m` (snapshot), third-party scanners `from:now()-24h`.
+  Never run the CVE step at 7d: a 7d window is only the `THREAT_REPORT` subquery of the join form. Widening
+  the scanner window beyond 24h needs approval; the RVA window is never widened.
 - `FETCH_EXEC_TIME_LIMIT` on a leg = INCONCLUSIVE, not no-match. Record it and
   continue. Follow `timeframe-gating.md` for anchored windows on IoCs derived
   from timestamped events.

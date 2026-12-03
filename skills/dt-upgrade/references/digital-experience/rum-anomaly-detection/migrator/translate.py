@@ -159,11 +159,21 @@ def static_threshold(threshold):
 
 def make_health_object(source_obj, app_id, frontend_id, alert_key, analyzer, title_suffix, actor,
                        source_type=SOURCE_EXPLICIT):
-    """Build a health alert object targeting the smartscape FRONTEND id.
+    """Build a health alert object targeting exactly one smartscape FRONTEND id.
 
     The classic app id is kept in `_meta.appId` for traceability only — `_meta` is stripped
     before the object is created, so nothing sent to the API references a classic entity.
     `_meta.frontendId` lets scope selection match on either id form.
+
+    `value.frontends` is deliberately always a single-element list. The schema's `frontends`
+    array accepts up to 100 ids syntactically, but a shared object alerting for multiple
+    frontends at once isn't actually supported in 3rd gen — the schema permitting it doesn't
+    mean the platform honors it. One object per app also matches classic's per-app
+    granularity, keeps every alert type's own tier resolution independent (apps can't be
+    silently merged into a shared object just because their settings happen to match today),
+    and keeps dedup/selection logic (`frontends[0]` throughout `apply.py`/`dedup.py`/
+    `report.py`) simple. `validate.py` enforces this with `reject_multi_frontend_objects` —
+    do not "optimize" this into a shared object across apps.
     """
     return {
         "_meta": {

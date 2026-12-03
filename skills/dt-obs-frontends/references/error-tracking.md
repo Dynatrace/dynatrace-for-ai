@@ -4,12 +4,23 @@ Comprehensive error analysis using both event-based queries (detailed diagnostic
 
 **Data Sources:**
 
-- **Metric**: `dt.frontend.error.count` - Aggregated error counts for trends and alerting; supports `error.type` as a dimension (`anr`, `crash`, `csp`, `exception`)
-- **Event**: `fetch user.events` with characteristic filters — use `characteristics.has_error` for all errors, or the more specific `characteristics.has_exception`, `characteristics.has_failed_request`, `characteristics.has_crash`, `characteristics.has_anr`, `characteristics.has_csp_violation`
+- **Metric**: `dt.frontend.error.count` - Aggregated error counts for trends and alerting; supports `error.type` as a dimension (`anr`, `crash`, `csp`, `exception`, `reported`, `request`)
+- **Event**: `fetch user.events` with characteristic filters — use `characteristics.has_error` for all errors, or the more specific `characteristics.has_exception`, `characteristics.has_failed_request`, `characteristics.has_crash`, `characteristics.has_anr`, `characteristics.has_csp_violation`. These are the recommended filters. `error.type` is a classification label derived from error grouping and is useful as a dimension to group or display results by, but a characteristic is the more direct signal for filtering
 
 **Reference:** https://docs.dynatrace.com/docs/observe/digital-experience/new-rum-experience/error-inspector
 
-**Error types** (`error.type` values): `anr`, `crash`, `csp`, `exception` — failed requests do not have an `error.type` value; use `characteristics.has_failed_request` instead.
+**Error types** (`error.type` values) and the characteristic and reference to use for each:
+
+| `error.type` | Meaning | Event filter | Platform | Reference |
+|--------------|---------|--------------|----------|-----------|
+| `exception` | Exception (JavaScript on web; Java/Kotlin/Swift on mobile) | `characteristics.has_exception` | web + mobile | this file |
+| `request` | Failed request (HTTP error status, network failure, CORS, timeout) | `characteristics.has_failed_request` | web + mobile | this file; backend traces in [frontend-backend-linking.md](frontend-backend-linking.md) |
+| `crash` | App crash | `characteristics.has_crash` | mobile (Android, iOS) | [mobile-monitoring.md](mobile-monitoring.md) |
+| `anr` | Application not responding | `characteristics.has_anr` | mobile (Android, iOS) | [mobile-monitoring.md](mobile-monitoring.md) |
+| `csp` | Content Security Policy violation | `characteristics.has_csp_violation` | web | [csp-violations.md](csp-violations.md) |
+| `reported` | Error reported through the SDK API | `characteristics.is_api_reported` + `characteristics.has_error` (`is_api_reported` alone also matches API-reported user actions, not just errors) | mobile | [API-Reported Errors](#api-reported-errors) |
+
+These are the six values defined by the semantic dictionary. `error.type` carries the value matching each row above and is useful to group or display results by type; the characteristic in the Event filter column is the recommended way to select one.
 
 **CSP violations** are a separate event type fully documented in [csp-violations.md](csp-violations.md).
 
@@ -24,6 +35,7 @@ Comprehensive error analysis using both event-based queries (detailed diagnostic
 - [Event-Based Queries](#event-based-queries)
   - [Exceptions](#exceptions)
   - [Request Errors](#request-errors)
+  - [Request Errors Excluding CSP Violations](#request-errors-excluding-csp-violations)
   - [Errors by Device Type (web only)](#errors-by-device-type-web-only)
   - [Pages with Errors](#pages-with-errors)
   - [Views with Errors](#views-with-errors)
@@ -191,7 +203,24 @@ fetch user.events, from: now() - 2h
 | sort error_count desc
 ```
 
-**Use Case:** Identify failing backend API calls from frontend applications.
+**Use Case:** Identify failing backend API calls from frontend applications. `characteristics.has_failed_request` also matches requests that carry a CSP violation (`characteristics.has_csp_violation`), so this query includes them. To leave them out, see the next query.
+
+### Request Errors Excluding CSP Violations
+
+Analyze failed requests that are not flagged with a CSP violation:
+
+```dql
+fetch user.events, from: now() - 2h
+| filter characteristics.has_failed_request
+| filter isFalseOrNull(characteristics.has_csp_violation)
+| summarize
+    error_count = count(),
+    affected_sessions = countDistinct(dt.rum.session.id),
+    by: {frontend.name, http.response.status_code, url.domain, url.path}
+| sort error_count desc
+```
+
+**Use Case:** Investigate failing API calls without requests blocked or flagged by the Content Security Policy, which have a different cause and fix (see [csp-violations.md](csp-violations.md)). `characteristics.has_csp_violation` is not set to `false` on other events but left empty, so use `isFalseOrNull()` instead of `not`: `not` on an empty value matches nothing and the query returns zero rows.
 
 ### Errors by Device Type (web only)
 
@@ -296,6 +325,8 @@ fetch user.events, from: now() - 2h
 ```
 
 **Use Case:** Track custom business errors reported by mobile applications via the SDK.
+
+Errors reported through the API are classified as `error.type == "reported"`.
 
 ## Frontend-Backend Linking
 

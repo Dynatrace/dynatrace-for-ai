@@ -1,6 +1,6 @@
 ---
 name: dt-sec-semantic-mapping
-description: "Suggest and validate semantic dictionary (SD) mappings for new security integrations using vendor API samples or live events. Use when: mapping a new security vendor data to Dynatrace SD; checking required fields; validating namespaces; highlighting discrepancies vs the semantic dictionary; proposing mapping improvements; running runtime validation against live tenant data."
+description: "Suggest and validate semantic dictionary (SD) mappings for new security integrations using vendor API samples or live events. Use when: mapping a new security vendor data to Dynatrace SD; checking required fields; validating namespaces; highlighting discrepancies vs the semantic dictionary; proposing mapping improvements; running runtime validation against live tenant data. Covers security.events: vulnerability, detection, compliance, scan and threat-intelligence (THREAT_REPORT) events. Do NOT use for: audit, authentication or network logs (WAF, CDN, proxy, firewall) in fetch logs (use dt-obs-log-semantic-mapping); querying or ranking existing security.events (dt-sec-insights); mapping findings to workloads or scan coverage (dt-sec-contextualization); hunting IoCs in logs and spans (dt-sec-ioc-hunting); general DQL syntax (dt-dql-essentials)."
 license: Apache-2.0
 ---
 
@@ -21,7 +21,7 @@ Use this skill when a user wants to:
 
 ## Semantic Dictionary
 
-The Semantic Dictionary (SD) defines the canonical field set for `security.events`. See `references/semantic-reference.md` for the canonical reference: local-vs-live sources, queryable Grail tables, when-to-query decision matrix, and the authority rule (live SD wins on disagreement).
+The Semantic Dictionary (SD) defines the canonical field set for `security.events`. See `references/semantic-reference.md` for the canonical reference: local-vs-live sources, queryable Grail tables, when-to-query decision matrix, and the authority rule (SD repo source > live tenant SD > local references > samples; a field defined in repo source but missing from the tenant table is tenant SD drift, not unknown).
 
 ## Required Inputs
 
@@ -38,7 +38,7 @@ All baseline material lives inside this skill:
 
 ## Event-Type Coverage Requirements
 
-The mapping MUST address the correct set of `event.type` values per finding class. Detection integrations are push-based and do not use scan cycles — never require scan events for detection.
+The mapping MUST address the correct set of `event.type` values per finding class. Detection integrations are push-based and do not use scan cycles — never require scan events for detection. For vulnerability/compliance integrations, missing `*_SCAN` events are acceptable (`info`/`warn` with owner confirmation) when the vendor provides no scan/assessment event and a virtual scan event is not trivial to generate.
 
 See [validation-policy-and-reporting.md](references/validation-policy-and-reporting.md#validation-rules) § Event-Type Coverage for the full table, severity rules, and the alternative-classification path when a detection-class mapping incorrectly emits `*_SCAN` events.
 
@@ -56,7 +56,7 @@ All workflows follow the output contracts in `references/intake-and-constraints.
 
 ## Acceptable Discrepancy Policy
 
-See `references/validation-policy-and-reporting.md` for the canonical list of acceptable SD deviations and vendor-namespace patterns. Do NOT raise critical/major issues for fields on that list. Genuinely unknown fields (not in local refs AND not in the live SD — see `references/semantic-reference.md`) must be questioned per `references/validation-policy-and-reporting.md`.
+See `references/validation-policy-and-reporting.md` for the canonical list of acceptable SD deviations and vendor-namespace patterns. Do NOT raise critical/major issues for fields on that list. Genuinely unknown fields (not in the SD repo source, the live tenant SD, or local refs — see `references/semantic-reference.md`) must be questioned per `references/validation-policy-and-reporting.md`.
 
 ## Scope
 

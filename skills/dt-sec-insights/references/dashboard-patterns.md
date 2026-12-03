@@ -291,16 +291,16 @@ fetch security.events, from:now()-30m
 ## Threat Intelligence Dashboards
 
 Threat-intelligence (`THREAT_REPORT`) tiles use the canonical base (SD guard +
-`dedup {threat.report.id}`) — see [threat-intelligence.md](threat-intelligence.md). Two ready-made
-sample dashboards live in `evals/skills/dt-sec-insights/sources/sample-dashboards/`:
+`dedup {threat.report.id}`) — see [threat-intelligence.md](threat-intelligence.md). Two tile layouts
+cover the threat-intelligence use cases:
 
-- **`emerging-threat-intelligence-reports.json`** — overview: unique-reports-over-time by provider
+- **Overview** — unique-reports-over-time by provider
   (`makeTimeseries count(), by:{event.provider}`), total-reports single value, last-10-reports table,
   and top-N IOC/actor/industry/country/tag/technique tiles (`expand` observable →
   `countDistinctExact(threat.report.id)`). Visualizations: **choropleth** for target countries
   (`threat.target.countries.iso_codes`), **categorical bar** (log scale) for actors / industries /
   tags, **bar chart** for the provider trend.
-- **`threat-exposure-analysis.json`** — per-report drilldown: select a report, extract its IOCs, then
+- **Per-report exposure drilldown** — per-report drilldown: select a report, extract its IOCs, then
   correlate against the environment (RVA + external vulnerabilities by CVE, detections by actor IP /
   MITRE technique, logs by `contains(content, …)`, traces by IP/domain/URL). Uses dashboard
   **variables** to carry the IOC lists and `in(field, $Var)` filters (the self-contained-query

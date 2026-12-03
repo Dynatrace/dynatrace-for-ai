@@ -65,7 +65,7 @@ fetch spans, from: now()-24h
 
 **How to read it:** Each row is a model+provider combination and `blocked` is the number of responses the safety filter stopped. Correlate a spike here with the `prompt-injection` evaluator in [evaluations.md](evaluations.md#failed-evaluations): simultaneous `content_filter` trips and prompt-injection failures point to an attack or a jailbreak attempt rather than benign over-filtering.
 
-**Tip:** Add `bin(start_time, 1h)` to the `by:` clause to turn this into a trend and detect a sudden surge. To inspect what triggered a block, take the `trace.id` of an affected span (add it to a `fields` projection) and open the trace.
+**Tip:** Add `time = bin(start_time, 1h)` to the `by:` clause and replace `| sort blocked desc` with `| sort time asc` to turn this into a trend and detect a sudden surge. To inspect what triggered a block, take the `trace.id` of an affected span (add it to a `fields` projection) and open the trace.
 
 ---
 

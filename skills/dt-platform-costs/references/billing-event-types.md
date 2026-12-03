@@ -51,7 +51,7 @@ Every `BILLING_USAGE_EVENT` includes these fields:
 | `event.kind` | string | Always `"BILLING_USAGE_EVENT"` |
 | `event.type` | string | Human-readable category name (see tables below) |
 | `event.id` | string | Unique event identifier |
-| `event.version` | string | Event schema version (`"1.0"`, `"1.0.0"`, or `"2.0"`). |
+| `event.version` | string | Event schema version (`"1.0"`, `"1.0.0"`, `"2.0"`, `"2.0.0"` or `"2.0.1"`). |
 | `event.provider` | string | Source system (`"LIMA_CLIENT"`, `"LIMA_USAGE_TRACKER"`, `"LIMA_USAGE_STREAM"`) |
 | `dt.security_context` | string | Always `"BILLING_USAGE_EVENT"` |
 
@@ -267,7 +267,7 @@ Charged per unit of monitored host resource. Billed unit varies by type:
 | `Mainframe Monitoring` | `billed_msu_hours` | double | MSU-hours |
 | `Code Monitoring` | `billed_container_hours` | double | Container-hours; 0.25 per container per 15-min interval |
 
-**Additional fields:** `dt.entity.host`, `dt.cost.costcenter`,
+**Additional fields:** `dt.smartscape.host` (older events: `dt.entity.host`), `dt.cost.costcenter`,
 `dt.cost.product`, `usage.start`, `usage.end`
 
 **Code Monitoring additional fields:** `application_only_type`,
@@ -293,8 +293,8 @@ Charged per execution. Billed unit varies by type:
 
 | Event Type | Billed Field | Type | Entity Field |
 |------------|-------------|------|--------------|
-| `Browser Monitor or Clickpath` | `billed_synthetic_action_count` | long | `dt.entity.synthetic_test` |
-| `HTTP Monitor` | `billed_http_request_count` | long | `dt.entity.http_check` |
+| `Browser Monitor or Clickpath` | `billed_synthetic_action_count` | long | `dt.smartscape.browser_monitor` (older events: `dt.entity.synthetic_test`) |
+| `HTTP Monitor` | `billed_http_request_count` | long | `dt.smartscape.http_monitor` (older events: `dt.entity.http_check`) |
 | `Third-Party Synthetic API Ingestion` | `billed_test_result_ingestion_count` | long | `dt.entity.external_synthetic_test` |
 
 **Additional fields:** `usage.start`, `usage.end`
@@ -310,23 +310,25 @@ Charged per execution. Billed unit varies by type:
 |------------|-------------|------|-------|
 | `Runtime Application Protection` | `billed_gibibyte_hours` | double | GiB-hours |
 | `Runtime Vulnerability Analytics` | `billed_gibibyte_hours` | double | GiB-hours |
-| `Security Posture Management` | *(none)* | — | No billed field; usage = distinct node count per hour |
+| `Security Posture Management` | *(none)* | — | No billed field; Usage = number of distinct analysed resources (`dt.smartscape_source.id` + `dt.smartscape_source.type`) per hour, which is the count of distinct `event.id` per hour. |
 
 **Runtime Application Protection / Runtime Vulnerability Analytics** additional
-fields: `dt.entity.host`, `dt.cost.costcenter`, `dt.cost.product`,
+fields: `dt.smartscape.host` (older events: `dt.entity.host`), `dt.cost.costcenter`, `dt.cost.product`,
 `usage.start`, `usage.end`
 
 **Security Posture Management** is unique among billing events:
-- **No billed field** — usage is determined by counting distinct K8s nodes per hour
-- Has `dt.entity.kubernetes_cluster` and `dt.entity.kubernetes_node` (NOT `dt.entity.host`)
+- **No billed field** — usage is the number of distinct analysed resources (`dt.smartscape_source.id` + `dt.smartscape_source.type`) per hour, which is the count of distinct `event.id` per hour
+- Has `dt.smartscape_source.id` and `dt.smartscape_source.type`, and
+  `dt.smartscape.k8s_cluster` and `k8s.cluster.name` (when the source sends them). It has no
+  `dt.entity.host`. Older `event.version` `1.0.0` events may carry only
+  `dt.entity.kubernetes_cluster` and `dt.entity.kubernetes_node` (no `dt.smartscape_source.*`).
 - **No `usage.start` / `usage.end`** — only `timestamp`
 - Provider is `LIMA_USAGE_STREAM` (not `LIMA_CLIENT` like most others)
 - No `dt.cost.costcenter` / `dt.cost.product`
 
-> **SPM node-hour metering:** In Kubernetes environments, each node that is
-> scanned during an hour is counted as a host-hour, regardless of how many
-> times it was scanned. You can enable Kubernetes Security Posture Management
-> on a per-cluster basis.
+> **SPM host-hour metering:** Each analysed resource is counted as one host-hour per
+> hour, regardless of how many times it was scanned. You can enable Kubernetes
+> Security Posture Management on a per-cluster basis.
 
 ### Containers
 
@@ -336,8 +338,9 @@ Charged per pod-hour. Billed unit: `billed_pod_hours` (double).
 |------------|-------------|
 | `Kubernetes Platform Monitoring` | K8s platform monitoring |
 
-**Additional fields:** `dt.entity.kubernetes_cluster`,
-`dt.entity.cloud_application_namespace`, `usage.start`, `usage.end`
+**Additional fields:** `dt.smartscape.k8s_cluster`, `dt.smartscape.k8s_namespace`
+(older events: `dt.entity.kubernetes_cluster`, `dt.entity.cloud_application_namespace`),
+`usage.start`, `usage.end`
 
 ### Automation
 

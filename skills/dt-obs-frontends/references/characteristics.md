@@ -10,7 +10,7 @@ Characteristics are boolean flags set on every `user.events` record that describ
 
 An event can carry any combination of characteristics simultaneously. Some characteristics are aggregates — for example, `has_error` is set on every event that carries an error of any kind, whether it is an exception, a crash, a failed request, or a CSP violation. A single event can have both `has_error` and `has_exception` set at the same time.
 
-This means filtering by `characteristics.has_error` is broader than filtering by `characteristics.has_exception` — the former returns all error types, the latter only JavaScript exceptions.
+This means filtering by `characteristics.has_error` is broader than filtering by `characteristics.has_exception` — the former returns all error types (`error.type`: `anr`, `crash`, `csp`, `exception`, `reported`, `request`), the latter only exceptions — not crashes, failed requests or CSP violations. See [error-tracking.md](error-tracking.md) for the characteristic that matches each error type.
 
 ## Deriving an `event_type` label
 

@@ -114,7 +114,7 @@ When a migration centers on a specific entity family, load the matching detailed
 - [entity-container.md](entity-container.md)
 - [entity-kubernetes.md](entity-kubernetes.md)
 - [entity-cloud-application.md](entity-cloud-application.md)
-- [entity-synthetic.md](entity-synthetic.md)
+- [entity-synthetic.md](../../digital-experience/entity-synthetic/entity-synthetic.md)
 
 Each guide explains:
 
@@ -145,7 +145,7 @@ Each guide explains:
 | [`entity-container.md`](entity-container.md) | The migration centers on container-group-instance, container group, or affected-entity event joins                         |
 | [`entity-kubernetes.md`](entity-kubernetes.md) | The migration centers on Kubernetes cluster, node, service, namespace, pod, or workload entities                           |
 | [`entity-cloud-application.md`](entity-cloud-application.md) | The migration centers on `cloud_application`, `cloud_application_instance`, or `cloud_application_namespace`               |
-| [`entity-synthetic.md`](entity-synthetic.md) | The migration centers on synthetic monitors (`synthetic_test`, `http_check`, `multiprotocol_monitor`), steps, or locations                        |
+| [`entity-synthetic.md`](../../digital-experience/entity-synthetic/entity-synthetic.md) | The migration centers on synthetic monitors (`synthetic_test`, `http_check`, `multiprotocol_monitor`), steps, or locations                        |
 
 ## Related Skills
 
