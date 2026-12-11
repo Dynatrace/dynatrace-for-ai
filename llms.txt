@@ -53,6 +53,8 @@ Observability:
 - dt-obs-analytics: Analyze dashboards/notebooks with Davis analyzers — anomaly detection, novelty scoring, metric correlation.
 - dt-obs-ext-monitors: Ingest third-party test and monitor results into Grail via the platform events ingest API.
 - dt-obs-extensions: Extension status checks and troubleshooting — monitoring configuration status, error diagnosis, error codes.
+- dt-extension-plan: Research a technology and plan an Extensions 2.0 extension — metrics, entities, ingest path, deployment target, artifact checklist.
+- dt-extension-development: Build an Extensions 2.0 extension from its plan — scaffold, datasource, topology, screens, dashboards, alerts, collector config, signed build.
 - dt-obs-genai: GenAI application observability — golden signals, LLM cost/token analytics, agent tool-call behavior, evaluation results.
 - dt-obs-log-semantic-mapping: Suggest and validate semantic dictionary mappings for audit log integrations.
 - dt-obs-network-devices: SNMP-monitored network devices — topology, interface metrics, trap/syslog events.
