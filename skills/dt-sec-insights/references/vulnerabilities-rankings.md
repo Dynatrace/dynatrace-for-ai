@@ -14,7 +14,7 @@ for **Dynatrace-native RVA** and for **external scanners**. Every query here is 
   entity context, owned by dt-sec-contextualization `rva-entity-resolution.md`
   § Resolving a ranking result.
 - **External** rankings (`VULNERABILITY_FINDING` from Snyk, Qualys, Tenable, ECR, GitHub, …) are one-shot
-  findings: no dedup-to-state pipeline, but always exclude Dynatrace rows null-safely and rank by
+  findings: no dedup-to-state pipeline; select them with the positive `in(dt.openpipeline.source, {...})` filter and rank by
   **distinct** vulnerabilities. Field semantics: [vulnerabilities-external.md](vulnerabilities-external.md).
 
 > **Related references:** vulnerabilities of ONE known entity (filter, not rank) →
@@ -23,7 +23,7 @@ for **Dynatrace-native RVA** and for **external scanners**. Every query here is 
 > external-scanner finding semantics, verification against RVA, newly reported → [vulnerabilities-external.md](vulnerabilities-external.md) ·
 > current entity name, Smartscape id, deep links, ReplicaSet roll-up for a ranking result →
 > dt-sec-contextualization `rva-entity-resolution.md` § Resolving a ranking result ·
-> mapping *external* findings to entities (2-way match / host-by-IP / cloud) →
+> mapping *external* findings to entities (2-way match / host-by-IP then host name / cloud) →
 > dt-sec-contextualization `entity-enrichment.md`.
 
 ## Contents
@@ -72,7 +72,7 @@ independent `collectDistinct` calls on the two arrays would lose the pairing.
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT",
                         "VULNERABILITY_STATUS_CHANGE_EVENT",
                         "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -152,7 +152,7 @@ the ranking needs) with the typed id/name pairs collected:
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT",
                         "VULNERABILITY_STATUS_CHANGE_EVENT",
                         "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -247,8 +247,8 @@ multi-field OR from
 
 ```dql
 fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT"
-     AND event.provider == "Dynatrace"
      AND vulnerability.display_id == "S-2647"
      AND isNotNull(affected_entity.id)
 | dedup {affected_entity.id, vulnerability.id}
@@ -264,8 +264,8 @@ types swap `related_entities.hosts.*` for `.kubernetes_workloads.*`, `.services.
 
 ```dql
 fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT"
-     AND event.provider == "Dynatrace"
      AND vulnerability.display_id == "S-2647"
      AND isNotNull(affected_entity.id)
 | dedup {affected_entity.id, vulnerability.id}
@@ -287,8 +287,8 @@ legacy `component.*` only as a fallback:
 
 ```dql
 fetch security.events
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
 | fieldsAdd component_name = coalesce(software_component.name, component.name),
             component_version = component.version
 | filter isNotNull(component_name)
@@ -310,8 +310,8 @@ Ranks container images by distinct vulnerabilities (`countDistinctExact(vulnerab
 
 ```dql
 fetch security.events, from: -24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
 | filter object.type == "CONTAINER_IMAGE"
 // Identity guard (ranking by distinct vulnerabilities) — not the nine-field SD guard: Amazon ECR leaves finding.type null
 | filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id)
@@ -329,8 +329,8 @@ Same ranking for `CODE_ARTIFACT` objects (SCA/SAST repositories such as Dependab
 
 ```dql
 fetch security.events, from: -24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
 | filter object.type == "CODE_ARTIFACT"
 // Identity guard (ranking by distinct vulnerabilities) — not the nine-field SD guard: Amazon ECR leaves finding.type null
 | filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id)

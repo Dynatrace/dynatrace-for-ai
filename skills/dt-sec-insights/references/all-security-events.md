@@ -42,11 +42,16 @@ references — they give tighter queries and richer fields.
 
 ## Providers & Products
 
-Dynatrace-native sources use these provenance fields:
+Dynatrace-generated ("native") security events (RVA, KSPM/SPM, RAP, Automated Detections) carry
+`dt.openpipeline.source == "built-in-security-events"`, whatever their `event.provider` (`Dynatrace`,
+`OneAgent`, or null). Events with **no** source (for example the Runecast Analyzer integration on the
+tenant where it was seen) count as Dynatrace events by decision, hence `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`.
+External (ingested) events carry `/platform/ingest/v1/security.events` or `data_extraction`. The
+`event.provider` / `product.name` values below are an informational catalog, not the native-vs-external switch:
 
 | `event.provider` | `product.name` | Notes |
 |---|---|---|
-| `Dynatrace` | (varies) | Dynatrace-native (RVA, SPM, internal). Filter native vulnerability/compliance via `product.vendor == "Dynatrace"`. |
+| `Dynatrace` | (varies) | Dynatrace-native (RVA, SPM, internal); `event.provider` is `Dynatrace`, `OneAgent` or null on native rows. Scope native events via `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`. |
 | `OneAgent` | `Runtime Application Protection` | Dynatrace RAP — runtime attack detections. Filter with the combined form `(product.name == "Runtime Application Protection" OR event.provider == "OneAgent")` (`product.name` is canonical; `event.provider` covers older rows that carry `product.name == "Application Security"`). Passes the cross-provider double-counting guard (see Canonical Cross-Provider Query below). |
 | `Dynatrace Automated Detections` | `Automated Detections` | Dynatrace built-in / custom detection rules — emits both `DETECTION_FINDING` and `DETECTION_EXECUTION_SUMMARY` |
 
@@ -60,7 +65,7 @@ queries — see [Broad-Question Query Decomposition](#broad-question-query-decom
 
 ```dql
 fetch security.events, from: -24h
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | summarize count = count(), by: {event.provider, product.name, product.vendor, event.type}
 | sort count desc
 ```
@@ -102,7 +107,7 @@ If the same integration appears via multiple paths (e.g. `event.provider == "Ama
       OR contains(product.vendor, "<provider>", caseSensitive:false)
 ```
 
-- **All external** (exclude Dynatrace-native): `filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"`.
+- **All external** (exclude Dynatrace-native): `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` — a positive filter on the known ingest sources (the ingest API and OpenPipeline data extraction), first filter, own line; it also prunes the scan. Never `!=` or `filterOut` of the built-in source for external data. If an integration ingests through another source value, this filter misses it: list the values on the tenant with `summarize count(), by:{dt.openpipeline.source}` over one finding type (cheap for detections or compliance) and add the value to the list.
 - For **hyperscaler-specific** provider field handling (cloud resource IDs, ARNs, account /
   subscription / project scoping), use the dedicated AWS / Azure / GCP skills — this skill
   keys off the generic `object.*` / `dt.security.*` namespaces.
@@ -152,7 +157,7 @@ The canonical cross-provider summary template — combines external findings and
 
 ```dql
 fetch security.events, from: -24h
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})
 // All three finding types are required — dropping any one omits an entire category:
 // VULNERABILITY_FINDING covers external scanners; DETECTION_FINDING covers RAP + external;
@@ -202,7 +207,7 @@ The canonical query above includes four structural guards. **All four must be ap
 1. **SD-isNotNull guard** — `isNotNull(event.id) AND isNotNull(event.provider) AND isNotNull(finding.type) AND ...` drops rows that don't satisfy the Semantic Dictionary contract. Without it, the Threats & Exploits app filters them out but DQL counts them, so DQL totals exceed app totals. The short form `filterOut isNull(event.type) or isNull(object.id) or isNull(finding.id)` catches most malformed rows in `*_FINDING`-only queries; the full 9-field guard in the canonical query above is authoritative. **Never put `isNull(finding.id)` in a guard that also counts scan events** (`VULNERABILITY_SCAN`, `COMPLIANCE_SCAN`) — scans carry no `finding.id`, so `Scans` becomes 0; guard the finding counter instead (`countIf(<finding types> and isNotNull(finding.id))`).
 2. **Cross-finding-type union** — `filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})` restricts to the three normalized finding streams. All three are required — dropping any one omits an entire category. Do not narrow to a single event type for a cross-provider summary.
 3. **Compliance-FAILED guard** — `filter (not exists(compliance.result.status.level) or compliance.result.status.level == "FAILED" or compliance.status == "FAILED")` skips PASSED / MANUAL / NOT_RELEVANT compliance rows.
-4. **Double-counting guard** — `filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"` (null-safe; see § below).
+4. **Double-counting guard** — `filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")` (drops Dynatrace-generated vulnerabilities and compliance, including source-less events such as Runecast; keeps detections and all external rows; see § below).
 
 **Cap every collector at 10 samples (`maxLength:10`) and carry exact counts.** An uncapped `collectDistinct` over a high-volume provider (one tenant: 13,000+ finding IDs in 24h) pushes the result past the 204,800-byte limit; the platform then silently drops whole rows (`BYTE_LIMIT_ADDED`), so a broad question like "which products are integrated" sees 1–3 providers instead of all of them. Use `countDistinctExact` for the numbers, `takeMin`/`takeMax` for first/last seen, and 10-item samples for ids, titles, names and entities. When the user (or the hunt) needs the full list for one provider or object, run a follow-up query scoped to that group (see the drill-down recipes) instead of widening this one.
 
@@ -222,27 +227,28 @@ Dynatrace-generated vulnerabilities and compliance findings** to avoid counting
 each state-report row and every scan attempt:
 
 ```dql-snippet
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 ```
 
-**Null-safe by design.** Dynatrace identifies itself on different fields per event family:
-RVA/KSPM rows carry `product.vendor == "Dynatrace"` with `event.provider` null;
-`VULNERABILITY_STATE_REPORT_EVENT` rows carry `event.provider == "Dynatrace"` with `product.vendor`
-null; and some external products (for example Runecast Analyzer `COMPLIANCE_FINDING`) leave **both**
-null. The guard therefore *excludes* Dynatrace explicitly (`filterOut`, testing both fields) instead
-of *keeping* "not Dynatrace" (`filter product.vendor != "Dynatrace"`), because `null != "Dynatrace"`
-is null and a positive `filter` silently drops every null-vendor row, including legitimate external
-ones. This is the single home for these null semantics; other references point here.
+**One condition identifies Dynatrace.** All Dynatrace-generated events carry
+`dt.openpipeline.source == "built-in-security-events"` whatever their `event.provider` / `product.vendor`
+(RVA state reports, KSPM findings and scans, RAP, Automated Detections). Events with **no source** (the
+Runecast Analyzer integration on the tenant where it was seen; its `COMPLIANCE_SCAN_COMPLETED` can also carry
+`product.vendor == "Dynatrace"`) count as Dynatrace events by decision, hence `isNull(dt.openpipeline.source)`
+inside the parentheses. External events carry `/platform/ingest/v1/security.events` or `data_extraction`;
+select them positively with `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` (it prunes the scan), never `!=` or
+`filterOut` of the built-in source. The guard keeps external rows of all types plus Dynatrace and external
+detections. In every query the source condition (guard or `in(...)`) is the first filter, on its own line, right after `fetch`. This is the single home for these source semantics; other references point here.
 
 This allows:
 
 - **Dynatrace detections** (one-shot `DETECTION_FINDING` — safe to include)
-- **All external findings**, including rows whose `product.vendor` / `event.provider` is null
+- **All external findings** (every non-native source)
 
 and excludes:
 
 - Dynatrace vulnerability state reports (inflate counts massively)
-- Dynatrace compliance findings (per-(rule, object, scan) rows)
+- Dynatrace compliance findings (per-(rule, object, scan) rows), including source-less ones such as Runecast
 
 To see Dynatrace-native vulnerability / compliance counts alongside external
 findings, compute them separately via [vulnerabilities-dynatrace.md](vulnerabilities-dynatrace.md)
@@ -271,36 +277,51 @@ KSPM compliance stream, which is expensive even at `24h` **and** double-counts s
 > us data?". A bare "which security products are integrated (incl. Dynatrace)?" / "what security data
 > do we have?" is **DT-inclusive by default** → use the decomposition (which queries RVA and KSPM).
 
-Instead, **decompose into three independent queries, each on its own window, and
-merge at the presentation layer:**
+Instead, **decompose into three independent streams (Stream C runs two queries), each on its own
+window, and merge at the presentation layer:**
 
 | Stream | Covers | Query | Window |
 |---|---|---|---|
 | **A — External + DT detections** | all external providers (vulnerability / detection / compliance findings) + DT RAP & Automated Detections | [Canonical Cross-Provider Query](#canonical-cross-provider-query) (double-counting + SD guards) | `24h` (widen as the question needs) |
-| **B — DT vulnerabilities (RVA)** | Dynatrace-native CVEs / runtime vulnerabilities | canonical RVA pipeline → [vulnerabilities-dynatrace.md § DT RVA: Full Snapshot Queries](vulnerabilities-dynatrace.md) | `30m` fixed |
-| **C — DT compliance (KSPM)** | Dynatrace-native CIS / DORA / NIST / STIG / Security Essentials | canonical SPM pipeline → [compliance.md § DT SPM: Base Pattern](compliance.md) | `1h` fixed |
+| **B — DT vulnerabilities (RVA)** | Dynatrace-native CVEs / runtime vulnerabilities | RVA finding-model counts → [vulnerabilities-dynatrace.md § Snapshot counts by risk level](vulnerabilities-dynatrace.md#snapshot-counts-by-risk-level) | `30m` fixed |
+| **C — DT compliance (KSPM)** | Dynatrace-native CIS / DORA / NIST / STIG / Security Essentials | canonical SPM pipeline, pinned to `Security Posture Management` → [compliance.md § DT SPM: Base Pattern](compliance.md) | `1h` fixed |
+| **C2 — other native compliance products** | native compliance products that are not KSPM, such as the source-less Runecast Analyzer integration (the Stream C pin excludes them; Stream A's guard excludes them too) | grouped-by-product query in [Security Posture Overview](#security-posture-overview--products-and-volumes-uc-g8), one row per product | `24h` (these products scan on their own, slower cadence) |
 
 Stream A's double-counting guard
-(`filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"`) deliberately
-excludes DT RVA and DT KSPM — they are **absent from Stream A by design** and must
-be picked up by Streams B and C. A `30m` RVA snapshot and a `1h` KSPM snapshot report
+(`filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")`) deliberately
+excludes DT RVA, DT KSPM and the other native compliance products — they are **absent from Stream A by design** and must
+be picked up by Streams B and C (C2 for the products that are not KSPM). The KSPM base query stays pinned to
+`Security Posture Management`, so Stream C2 is what keeps source-less Runecast findings in the overview; each product is
+counted and reported apart, never added to the KSPM figures. A `30m` RVA snapshot and a `1h` KSPM snapshot report
 each product's **current finding count** without scanning history.
 
 > **Empty snapshot ≠ not integrated.** A `0` result from a 30m/1h snapshot means *no
 > recent findings* — not that the product is absent. Before reporting RVA or KSPM as
 > "not integrated", confirm presence with a wider low-cardinality probe over `24h` — RVA
-> `VULNERABILITY_STATE_REPORT_EVENT` filtered to `event.provider=="Dynatrace"`, KSPM
+> `VULNERABILITY_FINDING` and `VULNERABILITY_SCAN` filtered to `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) AND product.name=="Runtime Vulnerability Analytics"`
+> (see the probe below; **not** `VULNERABILITY_STATE_REPORT_EVENT`, which a findings-only tenant never emits), KSPM
 > `COMPLIANCE_SCAN_COMPLETED`, `COMPLIANCE_FINDING` **and** `COMPLIANCE_SCAN`, all filtered to
-> `product.vendor=="Dynatrace" AND product.name=="Security Posture Management"` (RVA keys off
-> `event.provider`, SPM off `product.vendor`; `event.provider` is null on many SPM rows — see
-> [data-model.md § Provider Taxonomy](data-model.md)). Probe all three because the scan-completed
+> `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) AND product.name=="Security Posture Management"` (`event.provider` is null on
+> many SPM rows — see [data-model.md § Provider Taxonomy](data-model.md)). Probe all three because the scan-completed
 > marker is written only for Kubernetes (KSPM) scans, while `COMPLIANCE_SCAN` also covers CSPM objects: a tenant with Dynatrace compliance
 > findings but no marker (for example CSPM-only, `object.type` `AWS_*`) has SPM but no KSPM
 > scan markers, and the `COMPLIANCE_SCAN_COMPLETED` inner join then returns nothing — report
-> that as "no KSPM scan data", not "SPM not integrated". `product.name` pins SPM because
-> other tools (for example Runecast) can also write `COMPLIANCE_SCAN_COMPLETED` with
-> `product.vendor=="Dynatrace"`. These probes are far cheaper than the full finding
+> that as "no KSPM scan data", not "SPM not integrated". `product.name` pins the SPM product
+> (source-less Runecast `COMPLIANCE_SCAN_COMPLETED` also passes the native filter; the pin excludes it). These probes are far cheaper than the full finding
 > streams, so a `24h` presence check stays inexpensive.
+>
+> **RVA probe (one query, `24h`).** Any row means RVA is integrated and enabled, even when the tenant emits no state
+> reports ([vulnerabilities-dynatrace.md § finding model](vulnerabilities-dynatrace.md#dt-rva-vulnerabilities-on-the-finding-model));
+> `VULNERABILITY_SCAN` rows with no findings mean RVA scans and nothing is vulnerable. Report RVA as not integrated only when
+> this probe returns no rows and it completed (a probe that errors or times out is INCONCLUSIVE, not zero).
+>
+> ```dql
+> fetch security.events, from:now()-24h
+> | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+> | filter in(event.type, {"VULNERABILITY_FINDING","VULNERABILITY_SCAN"}) AND product.name == "Runtime Vulnerability Analytics"
+> | summarize Rows=count(), by:{event.type}
+> | limit 10
+> ```
 
 **Prohibitions:**
 
@@ -310,7 +331,7 @@ each product's **current finding count** without scanning history.
   the cost blowup and double-counting the guard exists to prevent.
 
 To present the merged result, label each stream's rows by source (external provider
-name / `Dynatrace RVA` / `Dynatrace KSPM`) and concatenate — the three streams are
+name / `Dynatrace RVA` / `Dynatrace KSPM` / the native product name such as `Runecast Analyzer`) and concatenate — the three streams are
 disjoint by construction.
 
 > **Presentation order — lead with compliance (CIS).** When merging the streams for a
@@ -349,7 +370,7 @@ instead use § CIS-Primary Standard Summary).
 The canonical cross-provider pattern in this file **always** includes the double-counting guard:
 
 ```dql-snippet
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 ```
 
 This guard excludes DT RVA vulnerability state reports and DT KSPM compliance findings — the high-cardinality snapshot streams that carry strict 30m / 1h window requirements. Because those streams are already filtered out, **cross-provider queries are not snapshot-constrained**.
@@ -384,8 +405,8 @@ that double-counts the DT RVA/KSPM snapshot streams and scans them needlessly.
 
 ```dql
 fetch security.events, from:now()-24h
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filterOut isNull(event.type) or isNull(object.id)
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
 | summarize {
     Findings=countIf(in(event.type,{"VULNERABILITY_FINDING","DETECTION_FINDING","COMPLIANCE_FINDING"}) and isNotNull(finding.id)),
     Scans=countIf(in(event.type,{"VULNERABILITY_SCAN","COMPLIANCE_SCAN"}))
@@ -393,16 +414,47 @@ fetch security.events, from:now()-24h
 | sort Findings desc
 ```
 
-**Stream B — DT RVA vulnerability count** (`30m` fixed): run the canonical RVA pipeline
-([vulnerabilities-dynatrace.md § DT RVA: Full Snapshot Queries](vulnerabilities-dynatrace.md)) and take its
-vulnerability count.
+**Stream B — DT RVA vulnerability count** (`30m` fixed): run the RVA finding-model count
+([vulnerabilities-dynatrace.md § Snapshot counts by risk level](vulnerabilities-dynatrace.md#snapshot-counts-by-risk-level)) and take its
+vulnerability count. It works on tenants that emit findings but no state reports.
 
 **Stream C — DT KSPM compliance count** (`1h` fixed): run the canonical SPM pipeline
 ([compliance.md § DT SPM: Base Pattern](compliance.md)) and take its failed-control count.
 
-Merge: present Stream A's per-product rows, then append `Dynatrace RVA` (Stream B count) and
-`Dynatrace KSPM` (Stream C count) as their own product rows. The double-counting guard keeps the
-three streams disjoint, so the merged list has exactly one row per integrated product.
+**Stream C2 — other native compliance products** (`24h`, one row per product): failed rule-and-object pairs
+in each product's latest scan, for every native compliance product that is not `Security Posture Management`
+(source-less Runecast Analyzer on the tenants that have it). The pin of Stream C stays; this query is its complement and
+has the same latest-scan join as [compliance.md § Step 1](compliance.md), with the product filtered out on both sides. The
+window is `24h` because these products scan less often than hourly, so a `1h` window can be empty while the product is
+integrated. A product with no rows is simply absent.
+
+```dql
+fetch security.events, from:now()-24h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "COMPLIANCE_FINDING" AND compliance.result.status.level == "FAILED"
+| filterOut product.name == "Security Posture Management"
+| join [
+    fetch security.events, from:now()-24h
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
+    | filterOut product.name == "Security Posture Management"
+    | sort timestamp asc
+    | summarize { scan.id = takeLast(scan.id) }, by:{object.id}
+  ], on:{scan.id}
+| fieldsAdd rulePair = concat(compliance.rule.id, "|", object.id)
+| summarize {
+    FailedRulePairs = countDistinctExact(rulePair),
+    FailedRules = countDistinctExact(compliance.rule.id),
+    Objects = countDistinctExact(object.id)
+  }, by:{Product = product.name}
+| sort FailedRulePairs desc
+| limit 10
+```
+
+Merge: present Stream A's per-product rows, then append `Dynatrace RVA` (Stream B count), `Dynatrace KSPM`
+(Stream C count) and one row per Stream C2 product (for example `Runecast Analyzer`) as their own product rows. The
+double-counting guard and the product pin keep the streams disjoint, so the merged list has exactly one row per
+integrated product; never add a Stream C2 count to the KSPM figures.
 
 ## Recent Cross-Provider Findings Stream (UC-G2)
 
@@ -411,7 +463,7 @@ Latest 100 ingested findings across all providers. For genuinely "new" findings 
 `*_FINDING` event types.
 
 > **Always include the double-counting guard, even on this raw stream.** Earlier
-> versions of this section dropped the `filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"` guard with the rationale "we already filter to `*_FINDING`
+> versions of this section dropped the `filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")` guard with the rationale "we already filter to `*_FINDING`
 > event types, so state-report duplication isn't possible." That's true for the
 > three event types listed, but the moment a downstream question becomes "give me
 > a summary of what arrived" / "by provider" / "by risk level", the model adds a
@@ -424,9 +476,9 @@ Latest 100 ingested findings across all providers. For genuinely "new" findings 
 
 ```dql
 fetch security.events, from:now()-24h
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filterOut isNull(event.type) or isNull(object.id) or isNull(finding.id)
 | filter in(event.type,{"VULNERABILITY_FINDING","DETECTION_FINDING","COMPLIANCE_FINDING"})
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
 | sort timestamp desc
 | limit 100
 ```
@@ -435,9 +487,9 @@ To keep results lean while preserving entity context, add a `fieldsKeep` project
 
 ```dql
 fetch security.events, from:now()-24h
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filterOut isNull(event.type) or isNull(object.id) or isNull(finding.id)
 | filter in(event.type,{"VULNERABILITY_FINDING","DETECTION_FINDING","COMPLIANCE_FINDING"})
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
 | sort timestamp desc
 | limit 100
 | fieldsKeep timestamp, "dt.smartscape*",
@@ -450,9 +502,9 @@ For new findings only in a specific window (answers "new findings across all pro
 
 ```dql
 fetch security.events, from:now()-24h
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filterOut isNull(event.type) or isNull(object.id) or isNull(finding.id)
 | filter in(event.type,{"VULNERABILITY_FINDING","DETECTION_FINDING","COMPLIANCE_FINDING"})
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
 // Compliance: only failed (skip PASSED, MANUAL, NOT_RELEVANT)
 | filter (not exists(compliance.result.status.level)
      OR compliance.result.status.level == "FAILED"
@@ -485,8 +537,8 @@ to match the entity across the rich scoping-field set.
 
 ```dql-template
 fetch security.events, from:now()-24h
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filter in(event.type,{"VULNERABILITY_FINDING","DETECTION_FINDING","COMPLIANCE_FINDING"})
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
 // Short guard only: the entity filter below already narrows the rows
 | filter isNotNull(finding.id) AND isNotNull(object.id)
 | filter object.name == "<ENTITY_NAME>" OR toString(object.id) == "<ENTITY_ID>"
@@ -499,7 +551,7 @@ fetch security.events, from:now()-24h
 ```
 
 This template does not use the 9-field guard: it would drop sources whose `event.provider` is null
-(for example Runecast Analyzer) and rows with a null `dt.security.risk.level`. Null-risk rows count
+and rows with a null `dt.security.risk.level`. Null-risk rows count
 in `findings` but not in `Critical`/`High`, and null-provider sources show up as a group with an
 empty `event.provider`; report them rather than filtering them out.
 
@@ -529,9 +581,9 @@ query itself is identical to UC-G4.
 
 ```dql
 fetch security.events, from: -24h
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filterOut isNull(event.type) or isNull(object.id) or isNull(finding.id)
 | filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
 | filter (not exists(compliance.result.status.level)
      OR compliance.result.status.level == "FAILED"
      OR compliance.status == "FAILED")
@@ -547,7 +599,7 @@ All four mandatory guards applied; all three finding types included; all four `b
 ```dql
 fetch security.events, from: -24h
 // Double-counting guard: exclude DT vulnerability/compliance state reports; keep DT detections
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 // All three finding types required — do not drop any
 | filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})
 // SD-isNotNull guard: mandatory — prevents malformed rows from inflating counts
@@ -579,16 +631,16 @@ fetch security.events, from: -24h
 
 Enumerate the **external** security tools sending data, with event volume and first/last-seen.
 This is the integration-health question — distinct from a DT-inclusive posture overview (for
-that, use the [Broad-Question Query Decomposition](#broad-question-query-decomposition)). Exclude
-Dynatrace-native sources; the `FirstSeen`/`LastSeen` grain makes a multi-day window meaningful,
-so `-7d` is the natural default here (honor an explicitly requested window). Some integrations
-(for example Runecast Analyzer) carry no `event.provider` and no `product.vendor`, so a provider-only
-guard would hide them; keep a row when either `event.provider` or `product.name` is present and
-identify the integration by the `Products` column. Rows with neither (noise) stay excluded:
+that, use the [Broad-Question Query Decomposition](#broad-question-query-decomposition)). Select the
+external ingest sources positively; the `FirstSeen`/`LastSeen` grain makes a multi-day window meaningful,
+so `-7d` is the natural default here (honor an explicitly requested window). Some integrations carry no
+`event.provider` and no `product.vendor`, so a provider-only guard would hide them; keep a row when either
+`event.provider` or `product.name` is present and identify the integration by the `Products` column.
+Rows with neither (noise) stay excluded:
 
 ```dql
 fetch security.events, from:now()-7d
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter isNotNull(event.provider) or isNotNull(product.name)
 | summarize {
     Events = count(),
@@ -598,17 +650,25 @@ fetch security.events, from:now()-7d
     Scans = countIf(in(event.type, {"VULNERABILITY_SCAN", "COMPLIANCE_SCAN"})),
     FirstSeen = takeMin(timestamp),
     LastSeen = takeMax(timestamp)
-  }, by: {event.provider, product.vendor}
+  }, by: {event.provider, product.vendor, dt.openpipeline.source}
 | sort Events desc
 ```
 
-> **Naming rule:** when `event.provider` is null, name the integration by `Products` (for example
-> `Runecast Analyzer`); never drop or relabel the row as "unknown".
+> **Naming rule:** when `event.provider` is null, name the integration by `Products`; never drop or
+> relabel the row as "unknown". The `dt.openpipeline.source` column shows each row's ingest path; the query
+> lists only the two known sources, so an integration on another value is missing (see Scoping to a
+> Specific Provider). Source-less integrations (Runecast Analyzer) count as Dynatrace events and are not listed.
 >
 > **Scan-cost caveat:** external `VULNERABILITY_FINDING` volume is high (millions of rows on a
 > busy tenant) — a `-7d` scan here can approach the 500 GB limit. If you only need *current*
 > activity rather than 7-day first/last-seen, narrow to `-24h`; otherwise add `scanLimitGBytes`
 > to the `fetch`.
+
+### Which data does this tenant have: no preflight
+
+There is no preflight. A report composes the report-row blocks of [SKILL.md § Report rows](../SKILL.md#report-rows-building-blocks-for-reports);
+a category with no rows is a completed, empty result. The integrations query above answers "which tools send data"; never
+run one query over all finding types to find out.
 
 ### GuardDuty risk and resource summary (named-provider exact-match example)
 
@@ -696,12 +756,12 @@ fetch security.events, from: -24h
 
 ## Best Practices
 
-1. **Lead with the semantic-dictionary filter** — cross-provider queries should
-   only consider rows that populate the normalized fields.
+1. **Source condition first, then the semantic-dictionary filter** — the guard is the first filter, on its own
+   line; cross-provider queries should only consider rows that populate the normalized fields.
 2. **Always apply the double-counting guard** —
-   `filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"` (null-safe; see
+   `filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")` (see
    [Double-Counting Guard](#double-counting-guard)). This is
-   the canonical filter for cross-provider summaries — drops Dynatrace-native vulnerabilities and compliance (covered by the RVA and SPM snapshot patterns) while keeping Dynatrace detections.
+   the canonical filter for cross-provider summaries — drops Dynatrace-native vulnerabilities and compliance (covered by the RVA and SPM snapshot patterns, source-less events included) while keeping Dynatrace detections and all external rows.
 3. **Use the correct default window for the query class.** For cross-provider
    summary/aggregation queries, start at `24h` (summaries aggregate over time; a
    narrow window silently undercounts). For retrieval queries (listing raw findings,
@@ -710,7 +770,7 @@ fetch security.events, from: -24h
 4. **Decompose broad questions; compute DT-native vulnerability/compliance separately** —
    for posture overviews, "which products are integrated", and other cross-category questions,
    follow the [Broad-Question Query Decomposition](#broad-question-query-decomposition): Stream A
-   (external + DT detections, `24h`, guarded), Stream B (DT RVA, `30m`), Stream C (DT KSPM, `1h`),
+   (external + DT detections, `24h`, guarded), Stream B (DT RVA, `30m`), Stream C (DT KSPM, `1h`, plus C2 for the other native compliance products such as Runecast, `24h`),
    merged at reporting. Never a single wide `fetch security.events` over all event types.
 5. **Use `dt.security.risk.level` for cross-provider risk** — it's the normalized
    field. Provider-specific severity fields (`vulnerability.risk.level`,

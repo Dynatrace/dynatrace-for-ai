@@ -11,7 +11,7 @@ including the tails that add the current name and Smartscape id to such a rankin
 
 > **Related references:** field table and id generations →
 > [identity-mapping.md § RVA / Native Entity Fields](identity-mapping.md#rva--native-entity-fields) ·
-> mapping *external* findings to entities (2-way match / host-by-IP / cloud) →
+> mapping *external* findings to entities (2-way match / host-by-IP then host name / cloud) →
 > [entity-enrichment.md](entity-enrichment.md).
 
 ## Contents

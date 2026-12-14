@@ -234,8 +234,8 @@ resolution step is needed.
 ```dql-template
 // DT KSPM: Tables 1 + 2 of the Entity Security-Tab View
 fetch security.events, from:now()-1h
-| filter event.type == "COMPLIANCE_FINDING"
-| filter product.vendor == "Dynatrace" AND product.name == "Security Posture Management"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "COMPLIANCE_FINDING" AND product.name == "Security Posture Management"
 | filter compliance.result.status.level == "FAILED"
 | filter in(k8s.cluster.name, array("<clusterName1>", "<clusterName2>"))
 | fields timestamp, compliance.rule.id, compliance.rule.title,
@@ -264,8 +264,8 @@ fetch security.events, from:now()-1h
 // External CSPM/VSPM: Table 3 of the Entity Security-Tab View
 // Use the original entity ids (node/pod) — external rows are per-finding, not cluster-aggregated
 fetch security.events, from:now()-24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "COMPLIANCE_FINDING"
-| filterOut product.vendor == "Dynatrace"
 | filter in(object.id, array("<entityId1>", "<entityId2>"))
       OR in(toString(dt.smartscape_source.id), array("<entityId1>", "<entityId2>"))
 | filter compliance.status == "FAILED" OR compliance.result.status.level == "FAILED"

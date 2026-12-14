@@ -55,7 +55,7 @@ produces the finding set or ranking, this skill resolves it to runtime entities.
 - **Coverage** — covered vs. not-covered counting of hosts, processes, K8s
   workloads, and cloud entities by Dynatrace scanning (RVA) or external
   products: Smartscape denominator, scan-event lookups, 2-way container→workload
-  match, host-by-IP, non-runtime (image/artifact) counts, coverage donuts.
+  match, host-by-IP then host name, non-runtime (image/artifact) counts, coverage donuts.
 - **Entity enrichment** — given findings, IoC matches, or raw Smartscape
   nodes, produce per-entity risk-level breakdowns and entity-key bundles for
   downstream scoring.
@@ -84,7 +84,7 @@ produces the finding set or ranking, this skill resolves it to runtime entities.
 | Map a SUPPLIED finding / IoC match / identifier to a workload, host, or cloud entity | `identity-mapping.md` only (no pre-flight) |
 | Map a finding STREAM to workloads, hosts, or cloud entities (counts per entity) | `entity-enrichment.md` only (pre-flight first) |
 | Which Smartscape entity does this one container image / digest run as? | `identity-mapping.md` § Path 2 · Single supplied digest -> workload |
-| Which monitored host has this one IP? | `identity-mapping.md` § Host-by-IP · Single supplied host IP -> HOST |
+| Which monitored host has this one IP (or, without an IP, this host name)? | `identity-mapping.md` § Host-by-IP · Single supplied host IP -> HOST / Single supplied host NAME -> HOST |
 | Resolve RVA ids (`affected_entity.id`, `related_entities.*.ids`) to Smartscape names / ids | `rva-entity-resolution.md` § RVA classic id -> current name and Smartscape id; add names / Smartscape ids to a **dt-sec-insights** `vulnerabilities-rankings.md` ranking → § Resolving a ranking result |
 | Vulnerabilities on ONE known entity given as a Smartscape id, e.g. `K8S_CLUSTER-…` | `rva-entity-resolution.md` § Smartscape id -> classic id (resolve to `id_classic`) → **dt-sec-insights** `vulnerabilities-dynatrace.md` § One known entity |
 | Are external scanner findings confirmed by RVA on the same runtime entity? Is the scanned image running in K8s and also detected by RVA? | `external-finding-verification.md` |
@@ -105,12 +105,12 @@ produces the finding set or ranking, this skill resolves it to runtime entities.
 1. **SKILL.md** (this file) — entry point and routing.
 2. **references/**
    - [**identity-mapping.md**](references/identity-mapping.md) — for a SUPPLIED
-     identifier: the mapping primitives (Paths 1/2/3, host-by-IP), verified
-     single-digest and single-IP forms, level selection, entity-key bundle, and
+     identifier: the mapping primitives (Paths 1/2/3, host-by-IP then host name), verified
+     single-digest, single-IP and single-host-name forms, level selection, entity-key bundle, and
      entity-identity field guidance. No pre-flight; not for finding streams.
    - [**entity-enrichment.md**](references/entity-enrichment.md) — for a finding
      STREAM: pre-flight identifier check first, then complete pipelines for cloud
-     (Path 1), K8s workload (2-way), host-by-IP, host-by-entity, natural-language
+     (Path 1), K8s workload (2-way), host-by-IP then host name, host-by-entity, natural-language
      fallback, problem->entities->findings chain, entity-scoping OR-chain.
      Per-entity risk-level breakdowns (Critical/High/Medium/Low). Self-contained.
    - [**correlation.md**](references/correlation.md) — cross-level entity

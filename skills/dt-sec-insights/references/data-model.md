@@ -47,22 +47,29 @@ entity scoping. Use this as the field dictionary when building any DQL query aga
 | `DETECTION_FINDING` | Behavioral detection / threat alert | DT RAP (OneAgent — `(product.name == "Runtime Application Protection" OR event.provider == "OneAgent")`), DT Automated Detections (`event.provider == "Dynatrace Automated Detections"`), AutomationEngine, and external detection sources (cloud-security / SIEM / WAF, ingested) |
 | `DETECTION_EXECUTION_SUMMARY` | Audit row emitted **per Automated Detections rule run** — was the rule triggered, how many records scanned, did it succeed or warn | DT Automated Detections only. Both `event.provider == "Dynatrace Automated Detections"` and `product.name == "Automated Detections"` are populated; either filter works equivalently. This skill prefers `event.provider == "Dynatrace Automated Detections"` to keep the filter symmetric with `DETECTION_FINDING` queries. One row per rule execution; carries `execution.id`, `execution.stats.*`, `execution.result.status`, `execution.query.timeframe.*` (field names → [§ Automated Detections](#dt-automated-detections-eventprovider--dynatrace-automated-detections)). Not a finding; query separately when investigating "did my rule fire?". Not present in every tenant. SD: model is internal. |
 | `THREAT_REPORT` | Threat intelligence report (external campaign / adversary report / IOC feed) — **NOT a finding** | External TI platforms — AlienVault OTX (`event.provider == "AlienVault OTX"`), CrowdStrike Falcon Intelligence (`event.provider == "CrowdStrike"`). Describes threats **in the wild**, not on your entities: no `finding.*` / `object.*` / `dt.security.risk.level`, no affected entity, no scan cycle. Dedup by `threat.report.id`. Query via [threat-intelligence.md](threat-intelligence.md) — **excluded from cross-provider finding summaries and the double-counting guard.** |
-| `VULNERABILITY_FINDING` | Software / component vulnerability | **External SCA / SAST / image scanners** (ingested). **Also emitted by Dynatrace's vulnerability-scan-service** as the raw per-scan finding feed (`event.provider` is `Dynatrace` on some tenants and **null** on others for library findings; `OneAgent` for code-level findings) — but use the RVA state-report types below for queries about "current Dynatrace vulnerabilities." |
-| `COMPLIANCE_FINDING` | Misconfiguration / policy violation | DT SPM (`product.vendor == "Dynatrace"`) and external compliance / posture tools (ingested) |
-| `VULNERABILITY_SCAN` | Coverage event — a vulnerability scan ran | DT RVA (`product.vendor == "Dynatrace"`) and external. `dt.smartscape_source.type` is UPPERCASE (`PROCESS` on all Dynatrace/OneAgent scans). |
+| `VULNERABILITY_FINDING` | Software / component vulnerability | **External SCA / SAST / image scanners** (ingested). **Also emitted by Dynatrace's vulnerability-scan-service** as the raw per-scan finding feed (`event.provider` is `Dynatrace` on some tenants and **null** on others for library findings; `OneAgent` for code-level findings). **The finding model is the route for current Dynatrace vulnerabilities in a report** (counts, top, new; `product.name == "Runtime Vulnerability Analytics"`), with muted vulnerabilities excluded by a lookup of the vulnerability-level state reports (`vulnerability.external_id` of the state report = `vulnerability.id` of the finding). Use the RVA state-report types below only for questions that explicitly ask about mute status, resolution status or the Davis runtime assessment. |
+| `COMPLIANCE_FINDING` | Misconfiguration / policy violation | DT SPM (`(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`) and external compliance / posture tools (ingested) |
+| `VULNERABILITY_SCAN` | Coverage event — a vulnerability scan ran | DT RVA (`(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`) and external. `dt.smartscape_source.type` is UPPERCASE (`PROCESS` on all Dynatrace/OneAgent scans). |
 | `COMPLIANCE_SCAN` | Coverage event — a compliance scan ran (per-assessment rows: `scan.id`, `scan.title`, `assessment.id`, `compliance.control`) | **External only** in observed data (Microsoft Defender for Cloud); Dynatrace KSPM does not emit it — it emits `COMPLIANCE_SCAN_COMPLETED`. SD: model is internal. |
-| `VULNERABILITY_STATE_REPORT_EVENT` | DT RVA per-entity vulnerability snapshot | Dynatrace RVA only (`event.provider == "Dynatrace"`, `event.level == "ENTITY"`) |
+| `VULNERABILITY_STATE_REPORT_EVENT` | DT RVA per-entity vulnerability snapshot | Dynatrace RVA only (`(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`, `event.level == "ENTITY"`) |
 | `VULNERABILITY_STATUS_CHANGE_EVENT` | DT RVA state transition (open→resolved, mute, etc.) | Dynatrace RVA only — emitted **on change**, immediate |
 | `VULNERABILITY_TRACKING_LINK_CHANGE_EVENT` | DT RVA tracking-link / ticket update (Jira, wiki, …) | Dynatrace RVA only — emitted **on change**, immediate. **Not observed** (0 rows over a 30-day look-back) and not defined in SD: `vulnerability.tracking_link.*` appears on a handful of state-report / status-change rows instead. Keep it in the RVA union; do not rely on it to find links. |
-| `COMPLIANCE_SCAN_COMPLETED` | Scan-completion marker (used as inner-join target) | Dynatrace SPM (`product.name == "Security Posture Management"`); the Runecast Analyzer integration also emits it with `product.vendor == "Dynatrace"`. `event.provider` is null on both. |
+| `COMPLIANCE_SCAN_COMPLETED` | Scan-completion marker (used as inner-join target) | Dynatrace SPM (`product.name == "Security Posture Management"`); the Runecast Analyzer integration also emits it (no `dt.openpipeline.source`, so it passes the native filter by decision; `product.vendor == "Dynatrace"` on some tenants). `event.provider` is null on both; the `product.name` pin separates them. |
 | `VULNERABILITY_COVERAGE_REPORT_EVENT` | **Deprecated** — use `VULNERABILITY_SCAN` instead | Dynatrace RVA (legacy). Not observed; not in SD. |
 | `VULNERABILITY_ASSESSMENT_CHANGE_EVENT` | Assessment-change deltas (carries `vulnerability.previous.davis_assessment.*`); `event.level == "VULNERABILITY"` | Dynatrace RVA. **Still emitted** (regularly) although removed from the SD. Not part of the three-type RVA union; no per-entity detail. |
 | `ANNOTATION`, `VULNERABILITY_EXTERNAL_ID_CHANGE_EVENT` | SD-defined only (`ANNOTATION` = assessment / comment annotations, SD model internal) | **Not observed** in the data checked. Do not build queries on them. |
 
 **Critical routing rules:**
 
-- DT RVA uses the three RVA-internal types — **not** `VULNERABILITY_FINDING`. The
-  three must be queried together as a union via `in(event.type, {…})`.
+- DT RVA reports (counts, top, new) use **`VULNERABILITY_FINDING`** with `product.name == "Runtime Vulnerability Analytics"`;
+  muted vulnerabilities are excluded by a lookup of the vulnerability-level `VULNERABILITY_STATE_REPORT_EVENT` rows
+  (`event.level == "VULNERABILITY"`; `vulnerability.external_id` there = `vulnerability.id` on the finding); when the lookup
+  matches nothing every finding counts as not muted. The finding's own `vulnerability.mute.status` is documented and filtered
+  null-safe, but was unset on all four tenants checked (live-demo 0 of 19,830 findings, dev-demo 0 of 14,937
+  although 18 vulnerabilities were muted in state reports, uan9847d 0 of 4,025, wis70100 0), so it is background only.
+  The three RVA-internal state types are for explicit mute-status, resolution-status and Davis-assessment questions
+  (and one-entity listings), and must be queried together as a union via `in(event.type, {…})`.
+- **Security problems (`SECURITY_PROBLEM_CHANGE`) are not generally available** — never query them for vulnerabilities.
 - DT SPM uses `COMPLIANCE_FINDING` joined with `COMPLIANCE_SCAN_COMPLETED` on
   `scan.id`.
 - External vulnerability / compliance findings always use `VULNERABILITY_FINDING`
@@ -102,15 +109,18 @@ the reverse of ENTITY rows (see [Identity / metadata](#identity--metadata)); `ev
 
 ## Provider Taxonomy
 
+Informational catalog of `event.provider` / `product.*` values. Native (built-in source or no source) vs
+external (ingest sources) is decided by `dt.openpipeline.source` (see [Event provenance](#event-provenance-source-provider-filter-by-provider-not-bucket)), not by this table.
+
 | `event.provider` | `product.name` | `product.vendor` | Notes |
 |---|---|---|---|
 | `Dynatrace` | **null** | **null** | DT RVA **entity/vulnerability events** (`VULNERABILITY_STATE_REPORT_EVENT`, `…STATUS_CHANGE_EVENT`, `…TRACKING_LINK…`, legacy `…ASSESSMENT_CHANGE_EVENT`). These carry **no** `product.name` / `product.vendor` (they carry `event.provider_product == "Runtime Vulnerability Analytics"` instead). Excluded from cross-provider summaries (double-counting guard). |
 | `OneAgent` | `Runtime Application Protection` (RAP) / `Runtime Vulnerability Analytics` (code-level) | `Dynatrace` | DT RAP — runtime attack detections via OneAgent (`DETECTION_FINDING`; all rows checked carry both `event.provider == "OneAgent"` and `product.name == "Runtime Application Protection"`). The same provider also emits the **code-level** `VULNERABILITY_FINDING` / `VULNERABILITY_SCAN` rows (`product.name == "Runtime Vulnerability Analytics"`, `product.feature == "Code-level Vulnerability Analytics"`). Legacy RAP rows with `product.name == "Application Security"` exist only in some tenants (ingested source, no `finding.action`), so the templates use the combined filter `(product.name == "Runtime Application Protection" OR event.provider == "OneAgent")`. |
-| `Dynatrace Automated Detections` | `Automated Detections` | `Dynatrace` | DT detection rules engine (threat-detection-service) — both custom and built-in rules. Hardcoded provider; emits both `DETECTION_FINDING` and `DETECTION_EXECUTION_SUMMARY`. Ingested (`dt.openpipeline.source` is not `built-in-security-events`). **Not present in every tenant.** |
-| **null** | `Security Posture Management` | `Dynatrace` | DT KSPM compliance findings + scan-completed events. **`event.provider` is null on some tenants** — scope with `product.name == "Security Posture Management"` (or `product.vendor == "Dynatrace"`), never `event.provider`. |
+| `Dynatrace Automated Detections` | `Automated Detections` | `Dynatrace` | DT detection rules engine (threat-detection-service) — both custom and built-in rules. Hardcoded provider; emits both `DETECTION_FINDING` and `DETECTION_EXECUTION_SUMMARY`. Carries the built-in source like every Dynatrace-generated event. **Not present in every tenant.** |
+| **null** | `Security Posture Management` | `Dynatrace` | DT KSPM compliance findings + scan-completed events. **`event.provider` is null on some tenants** — scope with `product.name == "Security Posture Management"` (or the source filter for all native events), never `event.provider`. |
 | `AutomationEngine` | `AutomationEngine` | `Dynatrace` | Custom workflow detections from the AutomationEngine product. **Not observed** in the data checked — documented upstream only. |
-| `Dynatrace` **or null** (tenant-dependent) | `Runtime Vulnerability Analytics` | `Dynatrace` | DT RVA **library** `VULNERABILITY_FINDING` and non-code-level `VULNERABILITY_SCAN` (`product.feature == "Library Vulnerability Analytics"` on findings, null on scans). `event.provider` is `Dynatrace` on some tenants and null on others, so an `event.provider`-only filter silently misses them on the latter — use `product.vendor == "Dynatrace"`, the only portable scope. |
-| **null** | `Runecast Analyzer` | null on findings; `Dynatrace` on `COMPLIANCE_SCAN_COMPLETED` | VMware / multi-cloud posture partner integration (CIS, NIST, DISA STIG, VMware SCG, DORA, ISO 27001, PCI DSS, GDPR, HIPAA, BSI). Emits the full KSPM-style `compliance.rule.*` / `compliance.result.*` schema. |
+| `Dynatrace` **or null** (tenant-dependent) | `Runtime Vulnerability Analytics` | `Dynatrace` | DT RVA **library** `VULNERABILITY_FINDING` and non-code-level `VULNERABILITY_SCAN` (`product.feature == "Library Vulnerability Analytics"` on findings, null on scans). `event.provider` is `Dynatrace` on some tenants and null on others, so an `event.provider`-only filter silently misses them on the latter — scope with `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`. |
+| **null** | `Runecast Analyzer` | null on findings; `Dynatrace` on `COMPLIANCE_SCAN_COMPLETED` on some tenants | No `dt.openpipeline.source` on the tenant where it was seen, so its events count as Dynatrace events by decision. VMware / multi-cloud posture partner integration (CIS, NIST, DISA STIG, VMware SCG, DORA, ISO 27001, PCI DSS, GDPR, HIPAA, BSI). Emits the full KSPM-style `compliance.rule.*` / `compliance.result.*` schema. |
 | _external cloud-security / SIEM / SOAR_ | (varies) | (non-`Dynatrace`) | Cloud posture/threat services, identity/sign-in, WAF/edge, SIEM detections — ingested via OpenPipeline |
 | _external SCA / SAST / image scanners_ | (varies) | (non-`Dynatrace`) | Software-composition, code, and container-image scanners — may carry provider-specific namespaces (e.g. `<vendor>.*`) |
 | _custom / OCSF ingest_ | (varies) | (varies) | Anything conforming to the SD `*_FINDING` schema via custom HTTP / OpenPipeline |
@@ -124,9 +134,13 @@ via [all-security-events.md § Scoping to a Specific Provider](all-security-even
 
 ```dql
 fetch security.events, from:now()-2h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)
+    or event.provider == "Dynatrace Automated Detections")
 | filter event.type == "DETECTION_FINDING"
-| filter product.vendor == "Dynatrace"
 ```
+
+The explicit `event.provider == "Dynatrace Automated Detections"` arm keeps Automated Detections rows in the scope on a tenant
+where they arrive on an ingest source instead of the built-in one, so the scope does not depend on that provenance.
 
 The `event.provider` distinction (`OneAgent` vs `Dynatrace Automated Detections`)
 is informational metadata — only split when the user specifically asks for one.
@@ -152,7 +166,8 @@ All cross-provider queries rely on these normalized fields:
 | `object.name` | string | Name of affected object — required (or `object.id`) |
 | `object.type` | string | The affected object's type — **not a guaranteed Smartscape type, even on Dynatrace-emitted events** (SD types it as a free string). Observed: DT library `VULNERABILITY_FINDING` / non-code-level `VULNERABILITY_SCAN` → lowercase `process_group_instance`; DT RAP and code-level (CLV) findings/scans → `PROCESS`; KSPM → `KUBERNETES_CLUSTER`, `KUBERNETES_NODE`, `CLOUD_APPLICATION_INSTANCE` (pods), `CLOUD_APPLICATION_NAMESPACE` and lowercase `k8s…` codes for roles/bindings/service accounts (`K8S_POD` was not observed); Automated Detections → empty string `""`. **For external / third-party events** it is the vendor-reported value as-is — e.g. `AwsEc2Instance`, `AWS::EC2::Instance`, `AccessKey`, `CODE_ARTIFACT`, `CODE_REPOSITORY`, `HOST`, `CONTAINER_IMAGE`, Azure resource-type strings. Match the exact string for the family you query; for Smartscape typing use `dt.smartscape_source.type` (uppercase, e.g. `PROCESS`, `K8S_CLUSTER`) instead. |
 | `product.name` | string | Product within the provider — e.g. `Runtime Application Protection`, `Runtime Vulnerability Analytics`, `Security Posture Management`, `Automated Detections` (DT). **Null on DT RVA entity/vulnerability events.** |
-| `product.vendor` | string | `Dynatrace` or external vendor |
+| `product.vendor` | string | `Dynatrace` or external vendor. Informational — not the native/external switch (null on RVA entity events and on some external integrations) |
+| `dt.openpipeline.source` | string | **Provenance.** `built-in-security-events` on every Dynatrace-generated security event (RVA, KSPM findings and scans, RAP, Automated Detections, execution summaries, security-problem changes — including rows whose `event.provider` is `OneAgent` or null). Events with **no** source (e.g. the Runecast Analyzer integration) count as native by decision. External = the ingest sources `/platform/ingest/v1/security.events` (ingest API) and `data_extraction`. Native: `filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`; external: `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` (positive, prunes the scan; never `!=` or `filterOut`). Put either as the first filter, own line |
 
 **Which common fields each family actually carries** (✓ = populated, ✗ = absent/null):
 
@@ -193,7 +208,7 @@ ids (join `smartscapeNodes` on `id`); RVA `affected_entity.*` / `related_entitie
 
 | Field | Example |
 |---|---|
-| `dt.smartscape_source.id` | Smartscape node ID for the source entity |
+| `dt.smartscape_source.id` | Smartscape node ID for the source entity. Its DQL type is `smartscape_id`, **not string**: wrap it in `toString()` before `startsWith()`, `concat()` or any string function (`startsWith` on the raw field returns null). |
 | `dt.smartscape.process` / `.host` / `.container` / `.k8s_cluster` / `.k8s_node` / `.k8s_namespace` / `.k8s_pod` / `.k8s_deployment` | Per-type Smartscape node IDs (`PROCESS-…`, `HOST-…`). Enrichment-dependent: RAP carries all of them (100 %); KSPM carries `.k8s_cluster` (100 %), `.k8s_namespace` (66 %), `.k8s_node` (34 %), `.k8s_pod` (29 %) and **no** `.host` / `.process`; DT scans carry `.process` / `.host` (95 %) and — on some tenants — no `.host` for Kubernetes workloads (other tenants populate it), so do not use `.host` null-ness to detect K8s. Not in any SD security model except `dt.smartscape.aws_ec2_instance` on `COMPLIANCE_SCAN` — SD does not promise them. |
 | `dt.smartscape_source.type` | Uppercase Smartscape type of `dt.smartscape_source.id` — `PROCESS` (RAP, DT scans), `K8S_CLUSTER` / `K8S_NAMESPACE` / `K8S_NODE` / `K8S_POD` / `K8S_DEPLOYMENT` / … (KSPM), cloud types on external. Absent on RVA entity events. |
 | `dt.source_entity` / `dt.source_entity.type` | **Deprecated** (SD: use `dt.smartscape_source.id` / `.type`) legacy classic entity ID / lowercase type — still populated on RAP, KSPM and DT scan events, but do not use; use `dt.smartscape_source.id` / `dt.smartscape_source.type`, `dt.smartscape.*`, `object.*`, image digest, or host IP paths for new correlation queries. All `dt.entity.*` are likewise deprecated in SD (replacement: `dt.smartscape.<type>`). |
@@ -218,8 +233,8 @@ ids (join `smartscapeNodes` on `id`); RVA `affected_entity.*` / `related_entitie
 | Field | Notes |
 |---|---|
 | `object.id`, `object.name` | Direct match on the finding's object |
-| `host.name` | Host name (string) |
-| `host.ip` | IP address — array; use `expand` + `ip()` to normalize. SD lists it on `VULNERABILITY_FINDING` only (0 % on RAP) |
+| `host.name` | Host name (string). Some providers (e.g. Tenable) report it **without** `host.ip`, so an `isNull(host.ip)` pre-filter drops those findings. Case can differ from Smartscape, and a name is not unique there — resolve it only via the unique-name fallback in dt-sec-contextualization `entity-enrichment.md` § Host Enrichment by IP |
+| `host.ip` | IP address — a string for some providers and an array for others; `expand` handles both (and keeps rows where it is null), then `ip()` to normalize. SD lists it on `VULNERABILITY_FINDING` only (0 % on RAP) |
 
 ---
 
@@ -317,9 +332,9 @@ limited to SQL/command injection; JNDI/SSRF are Java-only).
 
 ### Event provenance: source, provider (filter by provider, not bucket)
 
-| Attribute | Built-in security events (Dynatrace RVA, RAP, SPM) | Ingested events (external products **and Automated Detections**) |
+| Attribute | Dynatrace-generated (RVA, KSPM, RAP, Automated Detections, summaries) | External (ingested) |
 |---|---|---|
-| `dt.openpipeline.source` | `built-in-security-events` | `/platform/ingest/v1/security.events` (or a custom source, e.g. `data_extraction`) |
+| `dt.openpipeline.source` | `built-in-security-events`, or **null** (no source, e.g. Runecast Analyzer: counted as Dynatrace by decision) | `/platform/ingest/v1/security.events`, `data_extraction` (an integration on another source value is missed by the external filter) |
 
 > **Bucket (informational).** Bucket names and retention differ per tenant (for example
 > `default_security` and `default_securityevents`), and users can re-route events to any
@@ -328,18 +343,19 @@ limited to SQL/command injection; JNDI/SSRF are Java-only).
 > name returns zero rows with no error (a false "nothing found"). If the user explicitly
 > names a bucket to search, filter on exactly that name.
 
-Scope to Dynatrace-generated data with provider attributes instead:
+Scope by provenance instead:
 
 | Need | Filter | Note |
 |---|---|---|
-| RVA (`VULNERABILITY_STATE_REPORT_EVENT`, `…STATUS_CHANGE_EVENT`, `…TRACKING_LINK_CHANGE_EVENT`, `event.level == "ENTITY"`) | `event.provider == "Dynatrace"` | All RVA events (entity **and** vulnerability level) carry it (checked on several tenants); they carry no `product.vendor`. Add `event.level == "ENTITY"` for per-entity grain |
-| Other Dynatrace families (`COMPLIANCE_FINDING`, library `VULNERABILITY_FINDING`/`VULNERABILITY_SCAN`) | `product.vendor == "Dynatrace"` | `event.provider` is **null** on KSPM everywhere checked; on library vulnerability findings/scans it is null on some tenants and `Dynatrace` on others. Code-level findings/scans carry `event.provider == "OneAgent"`. For `COMPLIANCE_SCAN_COMPLETED` add `product.name == "Security Posture Management"` — Runecast also emits it with `product.vendor == "Dynatrace"` |
-| Automated Detections (`DETECTION_FINDING`) | `event.provider == "Dynatrace Automated Detections"` | **Not** a built-in security event: it is ingested, so `dt.openpipeline.source == "built-in-security-events"` excludes it by design |
-| All built-in security events (RVA, RAP, SPM) | `dt.openpipeline.source == "built-in-security-events"` | Optional broad scope; also includes `event.provider == "OneAgent"` (RAP) events. Never use it to reach detections |
+| Any Dynatrace-generated event (RVA, KSPM, RAP, Automated Detections, library / code-level findings and scans) | `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` | One condition regardless of `event.provider` (`Dynatrace`, `OneAgent`, null) and `product.vendor` (null on RVA entity events). First filter, own line, right after `fetch`; then `event.type` for the family |
+| External (ingested) | `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` | Positive filter on the known ingest sources; prunes the scan. Never `!=` or `filterOut` of the built-in source. Another source value is missed: find values with `summarize count(), by:{dt.openpipeline.source}` over one finding type and add it |
+| RVA per-entity grain | add `event.level == "ENTITY"` | Entity and vulnerability level rows both carry the source |
+| KSPM (`COMPLIANCE_SCAN_COMPLETED`, `COMPLIANCE_FINDING`) | add `product.name == "Security Posture Management"` | Pins the SPM product; `event.provider` is null on KSPM |
+| Code-level findings / scans | add `event.provider == "OneAgent"` | Sub-product scope |
+| Automated Detections | add `event.provider == "Dynatrace Automated Detections"` | Sub-product scope |
 
-`dt.openpipeline.source` is a valid broad scope for the built-in families (RVA, RAP, SPM), but
-prefer the specific provider or vendor filter for the finding family you are querying. (`product.provider` is not a field;
-the vendor attribute is `product.vendor`.)
+(`product.provider` is not a field; the vendor attribute is `product.vendor`.) Provider and vendor filters stay for a **named** vendor or product (see
+[all-security-events.md § Scoping to a Specific Provider](all-security-events.md#scoping-to-a-specific-provider-any-finding-type)).
 
 ---
 
@@ -359,7 +375,7 @@ stream, some only post-aggregation, some in both. All tables describe **`event.l
 |---|---|
 | `vulnerability.display_id` | Human-readable, e.g. `S-12345` |
 | `vulnerability.id` | Internal UUID |
-| `vulnerability.external_id` | **Provider-emitted reference identifier** (e.g. NVD CVE ID, MITRE ID); ≈99.8 % populated. Not a user-attached tracking ticket — for that, see `vulnerability.tracking_link.*` further down. |
+| `vulnerability.external_id` | **Provider-emitted reference identifier** (e.g. NVD CVE ID, MITRE ID); ≈99.8 % populated. Not a user-attached tracking ticket — for that, see `vulnerability.tracking_link.*` further down. **On a Dynatrace RVA vulnerability-level state report (`event.level == "VULNERABILITY"`) it equals `vulnerability.id` (`DTV-…`) of the `VULNERABILITY_FINDING`** — the join key for excluding muted vulnerabilities (live demo: 630 of 633 finding vulnerabilities matched). |
 | `vulnerability.external_url` | **Provider-emitted reference URL** (NVD page, vendor advisory, etc.) — present but the **empty string `""` on ≈66 % of rows**. **NOT the user-attached remediation/Jira link** — that field is `vulnerability.tracking_link.url`. Filtering `vulnerability.external_url != ""` to find "vulnerabilities with a tracking link" is a common mistake; it returns vulnerabilities that have any vendor reference URL (≈1/3 of rows), not the ones with a link. |
 | `vulnerability.title` | Short description |
 | `vulnerability.description` | Long description |
@@ -415,6 +431,8 @@ it.
 > **CLV scope.** `vulnerable_function.status` and `exposure.status` are
 > populated only for `CODE_LIBRARY` / `SOFTWARE` (third-party). For CLV
 > (`CODE`), the entry-point and data-flow proof carries the assessment.
+> For `SOFTWARE` (runtime / OS packages), `vulnerable_function_status` is
+> `NOT_AVAILABLE` on every finding: report it as "not assessed", never as "not in use".
 
 ### Lifecycle / workflow (per-entity raw, vulnerability-level after Stage 3)
 
@@ -489,7 +507,7 @@ Populated on status-change events and verified against both SD (stable) and runt
   code-level findings carry `event.provider == "OneAgent"`), **plus** one `VULNERABILITY_SCAN`
   per scan request. These are the "raw" findings that feed RVA's state-report
   aggregation; normally you query the state-report stream instead. To exclude
-  Dynatrace-emitted findings: `filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"`.
+  Dynatrace-emitted findings: `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` (first filter, own line).
 
 External `VULNERABILITY_FINDING` events do NOT carry the RVA-derived fields.
 They use the cross-provider normalized fields documented in [§ Common Fields](#common-fields-semantic-dictionary-required).
@@ -544,11 +562,11 @@ Dynatrace Security Posture Management (SPM / XSPM) has three flavors:
 
 | Flavor | What | Source | `product.name` | `event.provider` |
 |---|---|---|---|---|
-| **KSPM** | Kubernetes — CIS, DORA, NIST, DISA STIG, Dynatrace Security Essentials | DT-native (security-analyzer-service) | `Security Posture Management` | **null** (`product.vendor == "Dynatrace"`) |
+| **KSPM** | Kubernetes — CIS, DORA, NIST, DISA STIG, Dynatrace Security Essentials | DT-native (security-analyzer-service) | `Security Posture Management` | **null** |
 | **CSPM** | Cloud posture — AWS / Azure / GCP foundations, plus broad standards (PCI DSS, ISO 27001, HIPAA, GDPR, …) | external/partner integration | (varies) | (varies) |
-| **VSPM** | VMware posture — DISA STIG, NIST | external/partner integration (e.g. `Runecast Analyzer`, which also covers AWS security groups and emits the full KSPM-style schema) | (varies) | null (Runecast) |
+| **VSPM** | VMware posture — DISA STIG, NIST | partner integration (e.g. `Runecast Analyzer`, which sends no source, so it counts as Dynatrace events by decision; it also covers AWS security groups and emits the full KSPM-style schema) | (varies) | null (Runecast) |
 
-**KSPM is the only DT-native flavor** — scope it with `product.name == "Security Posture Management"` (`product.vendor == "Dynatrace"` is enough for `COMPLIANCE_FINDING`, but also matches Runecast's `COMPLIANCE_SCAN_COMPLETED` rows); **`event.provider` is null** on every KSPM row, so an `event.provider == "Dynatrace"` filter returns nothing. KSPM `COMPLIANCE_FINDING` rows carry **no** `event.id`, `finding.title` / `type` / `severity` / `description` and no `dt.security.risk.*` — rule identity and severity are `compliance.rule.*`. CSPM/VSPM and other external compliance providers mostly populate the cross-provider `finding.*` namespace and do not populate `compliance.rule.*` consistently (Runecast is the exception) — see § Compliance Fields (external).
+**KSPM is the only Dynatrace-built flavor** — scope it with `product.name == "Security Posture Management"` (`(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` alone also matches other Dynatrace-generated families and source-less Runecast); **`event.provider` is null** on every KSPM row, so an `event.provider == "Dynatrace"` filter returns nothing. KSPM `COMPLIANCE_FINDING` rows carry **no** `event.id`, `finding.title` / `type` / `severity` / `description` and no `dt.security.risk.*` — rule identity and severity are `compliance.rule.*`. CSPM/VSPM and other external compliance providers mostly populate the cross-provider `finding.*` namespace and do not populate `compliance.rule.*` consistently (Runecast is the exception) — see § Compliance Fields (external).
 
 ### KSPM event types
 
@@ -671,7 +689,7 @@ External `COMPLIANCE_FINDING` events use the cross-provider normalized
 | `finding.id`, `finding.title`, `finding.type`, `finding.time.created` | Use these for filtering, grouping, and drilldown — `compliance.rule.*` will be null on most external rows |
 | `dt.security.risk.level` | Cross-provider severity (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `NONE`, `NOT_AVAILABLE`) |
 | `compliance.status` | Some providers (observed: Microsoft Defender for Cloud) populate this as a top-level string (`FAILED` / `PASSED`) instead of `compliance.result.status.level`; check both when filtering external. **Not an SD field.** Runecast uses the full `compliance.result.*` schema instead. |
-| `compliance.standards` (array), `compliance.policy`, `compliance.control` | External compliance taxonomy — group/filter by these (`expand` the `compliance.standards` array). See [compliance.md § External compliance taxonomy fields](compliance.md#external-compliance-taxonomy-fields). |
+| `compliance.standards` (array), `compliance.policy`, `compliance.control` | External compliance taxonomy — group/filter by these (`expand` the `compliance.standards` array). See [compliance-external.md § External compliance taxonomy fields](compliance-external.md#external-compliance-taxonomy-fields). |
 | `event.provider` / `product.vendor` / `product.name` | Provider identification — scope via [all-security-events.md § Scoping to a Specific Provider](all-security-events.md#scoping-to-a-specific-provider-any-finding-type) |
 | `object.*` | Affected entity (cloud resource identifier, etc.) |
 | `dt.raw_data` | Original payload — 100 % on Defender, 0 % on Runecast |
@@ -694,7 +712,7 @@ SBOM scan request. They mark "this entity was assessed at this time."
 |---|---|
 | `dt.smartscape_source.id` | Smartscape node ID of the scanned entity (`PROCESS-…`). **Tenant-dependent gap:** missing on ≈4.5 % of non-CLV scans on one tenant checked, 100 % populated on another. Rows without it still carry the deprecated `dt.source_entity` / `dt.entity.host`; check the fill rate before trusting a coverage denominator built only on `dt.smartscape_source.id` |
 | `dt.smartscape_source.type` | **UPPERCASE** — `PROCESS` on every Dynatrace / OneAgent scan event (no `HOST` value observed). External scanners may carry cloud-resource types (e.g. `AZURE_MICROSOFT_CONTAINERREGISTRY_REGISTRIES`) or none. Legacy `dt.source_entity(.type)` is deprecated (see § Smartscape). |
-| `event.provider` | `Dynatrace` or **null** (tenant-dependent) on non-code-level scans, `OneAgent` on code-level (CLV) scans — scope DT scans with `product.vendor == "Dynatrace"` |
+| `event.provider` | `Dynatrace` or **null** (tenant-dependent) on non-code-level scans, `OneAgent` on code-level (CLV) scans — scope DT scans with `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`, not `event.provider` |
 | `object.type` | `process_group_instance` (non-CLV) / `PROCESS` (CLV); external: `CODE_ARTIFACT`, `CODE_REPOSITORY`, `HOST`, `CONTAINER_IMAGE` |
 | `product.name` | `Runtime Vulnerability Analytics` |
 | `product.vendor` | `Dynatrace` (external scanners: their own name — SonarQube, Qualys, Snyk, Sonatype, GitHub, Amazon ECR, Defender) |

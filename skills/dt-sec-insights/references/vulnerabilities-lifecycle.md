@@ -47,7 +47,7 @@ then compute the open duration **immediately after the `summarize`**, before the
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT",
                         "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"}) AND event.level=="ENTITY"
 | dedup {vulnerability.display_id, affected_entity.id}, sort:{timestamp desc}
@@ -85,7 +85,7 @@ reports needed.
 // CHANGE-EVENT-ONLY — no state reports. Fetch window = OPEN-transition lookback:
 // widen it past your oldest open to reduce censoring (it caps measurable TTR).
 fetch security.events, from:now()-30d
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type=="VULNERABILITY_STATUS_CHANGE_EVENT" AND event.level=="ENTITY"
 | fieldsAdd open_date     = if(vulnerability.resolution.status=="OPEN",     toTimestamp(vulnerability.resolution.change_date)),
             resolved_date = if(vulnerability.resolution.status=="RESOLVED", toTimestamp(vulnerability.resolution.change_date))
@@ -147,7 +147,7 @@ built from deduplicated rows.
 
 ```dql
 fetch security.events, from:now()-7d
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT",
                         "VULNERABILITY_STATUS_CHANGE_EVENT",
                         "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})

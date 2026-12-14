@@ -1,13 +1,15 @@
 ---
 name: dt-obs-services
 description: >-
-  Service performance monitoring with RED metrics (Rate, Errors, Duration) and runtime-specific
-  telemetry for Java, .NET, Node.js, Python, PHP, and Go. Use when analyzing service health,
-  SLA compliance, or runtime issues.
+  Service performance monitoring with RED metrics (Rate, Errors, Duration), messaging, FaaS
+  invocations, outbound database queries, and runtime-specific telemetry for Java, .NET,
+  Node.js, Python, PHP, and Go. Use when analyzing service health, SLA compliance, or runtime issues.
   Trigger: "service response time", "error rate", "throughput", "SLA compliance",
   "service mesh overhead", "JVM GC", "Java heap", "Node.js event loop", ".NET CLR",
   "Python threads", "PHP OPcache", "Go goroutines", "service performance",
-  "p95 latency", "request failures", "database response time by name".
+  "p95 latency", "request failures", "database response time by name",
+  "database queries per service", "Lambda cold starts", "FaaS invocations",
+  "services with primary tag", "filter services by tag".
   Do NOT use for explaining existing queries, product documentation questions,
   infrastructure metrics (use dt-obs-hosts), log analysis (use dt-obs-logs),
   or distributed tracing workflows (use dt-obs-tracing).
@@ -78,28 +80,77 @@ Monitor message-based service communication (queues, topics).
 **Key Metrics:**
 - `dt.service.messaging.publish.count` - Messages sent to queues or topics
 - `dt.service.messaging.receive.count` - Messages received from queues or topics
-- `dt.service.messaging.process.count` - Messages successfully processed
+- `dt.service.messaging.process.count` - Messages processed, failed ones included
 - `dt.service.messaging.process.failure_count` - Messages that failed processing
+- `dt.service.messaging.process.duration` - Message processing time (microseconds)
 
 **Use Cases:**
 - Message throughput monitoring (publish/receive rates)
 - Message processing failure tracking
 - Queue/topic health analysis
-- Consumer lag detection (publish vs receive rate comparison)
+- Consumer lag detection (publish vs receive per destination and consumer)
 
 **Quick Example:**
 ```dql
 timeseries {
-  published = sum(dt.service.messaging.publish.count),
-  received = sum(dt.service.messaging.receive.count),
-  processed = sum(dt.service.messaging.process.count),
-  failed = sum(dt.service.messaging.process.failure_count)
-}, by: {dt.service.name}
+    processed = sum(dt.service.messaging.process.count, scalar: true),
+    failures = sum(dt.service.messaging.process.failure_count, scalar: true)
+  }, by: {dt.service.name, messaging.destination.name}, union: true
+| fieldsAdd failure_rate_pct = coalesce(failures, 0) * 100.0 / processed
 ```
 
-→ **For detailed queries:** See [references/service-metrics.md](references/service-metrics.md)
+→ **For detailed queries:** See [references/messaging-metrics.md](references/messaging-metrics.md)
 
-### 4. Service Mesh Monitoring
+### 4. FaaS Invocation Metrics
+
+Monitor Function as a Service invocations (AWS Lambda, Azure Functions, Google Cloud Functions).
+
+**Key Metrics:** `dt.service.faas_invoke.count`, `dt.service.faas_invoke.failure_count`,
+`dt.service.faas_invoke.duration` (microseconds). Split by `faas.coldstart`, `faas.trigger`,
+`cloud.provider`, and `failed`.
+
+**Use Cases:** cold start rate and duration penalty, invocations and failures by trigger type.
+
+→ **For detailed queries:** See [references/faas-metrics.md](references/faas-metrics.md)
+
+### 5. Outbound Database Query Metrics
+
+Monitor the database queries a service sends, measured on the calling service.
+
+**Key Metrics:** `dt.service.database.query.count`, `dt.service.database.query.error_count`,
+`dt.service.database.query.response_time` (gauge, microseconds: use `avg`/`max`, not percentiles).
+Split by `db.system`, `db.namespace`, `server.address`, `error`, and the target database entity.
+
+**Use Cases:** database load per service, slowest databases, database errors, response time
+degradation.
+
+→ **For detailed queries:** See [references/database-metrics.md](references/database-metrics.md).
+For individual statements, use `dt-obs-tracing`.
+
+### 6. Filtering Services by Primary Tags
+
+Primary tags (`primary_tags.<key>`) are **not** available on `SERVICE` Smartscape nodes. They are
+dimensions on all `dt.service.*` metrics. Filter a service metric by the tag and group by
+`dt.smartscape.service` and `dt.service.name`. To find every service, query all four inbound metrics
+(requests, FaaS, messaging, service mesh) with `union: true`. The `timeseries` result alone is
+sufficient; no Smartscape node lookup or join is needed.
+
+**Quick Example:**
+```dql
+timeseries {
+    requests          = sum(dt.service.request.count, scalar: true),
+    faas_invocations  = sum(dt.service.faas_invoke.count, scalar: true),
+    messages_received = sum(dt.service.messaging.receive.count, scalar: true),
+    mesh_requests     = sum(dt.service.request.service_mesh.count, scalar: true)
+  },
+  by: {dt.smartscape.service, dt.service.name},
+  filter: { primary_tags.environment == "production" },
+  union: true
+```
+
+→ **For details and caveats:** See [references/service-primary-tags.md](references/service-primary-tags.md)
+
+### 7. Service Mesh Monitoring
 
 Monitor service mesh ingress performance and overhead.
 
@@ -124,9 +175,9 @@ timeseries {
 | fieldsAdd mesh_overhead_ms = (mesh_p95[] - direct_p95[]) / 1000
 ```
 
-→ **For detailed queries:** See [references/service-metrics.md](references/service-metrics.md)
+→ **For detailed queries:** See [references/service-mesh-metrics.md](references/service-mesh-metrics.md)
 
-### 5. Runtime-Specific Monitoring
+### 8. Runtime-Specific Monitoring
 
 Technology-specific runtime performance and resource usage metrics.
 
@@ -179,12 +230,14 @@ Technology-specific runtime performance and resource usage metrics.
 - Troubleshooting runtime-specific issues (GC, memory, threads)
 - Multi-cluster service comparison
 - Operation/endpoint-level analysis
+- FaaS invocations and outbound database queries per service
+- Finding or filtering services by primary tags
 
 ❌ **Don't use for:**
 - Infrastructure metrics (use infrastructure skills)
 - Log analysis (use logs skills)
 - Distributed tracing workflows (use traces/spans skills)
-- Database performance (use database skills)
+- Database server health and individual statements (use `dt-obs-tracing` for statements)
 - Product documentation or how-to configuration questions → use `ask-dynatrace-docs`
 
 ---
@@ -237,8 +290,12 @@ this skill does not contain configuration how-tos.
 |--------------|----------------|-----------|
 | "service performance", "response time", "error rate" | Service Performance (RED) | service-metrics.md |
 | "SLA tracking", "health scoring" | Advanced Service Analysis | service-metrics.md |
-| "service mesh", "Istio", "Linkerd", "mesh overhead" | Service Mesh Monitoring | service-metrics.md |
-| "messaging", "queue", "topic", "publish", "consumer" | Service Messaging Metrics | service-metrics.md |
+| "service mesh", "Istio", "Linkerd", "mesh overhead" | Service Mesh Monitoring | service-mesh-metrics.md |
+| "messaging", "queue", "topic", "publish", "consumer" | Service Messaging Metrics | messaging-metrics.md |
+| "Lambda", "FaaS", "cold start", "function invocations" | FaaS Invocation Metrics | faas-metrics.md |
+| "database queries", "database errors", "slow database" | Outbound Database Query Metrics | database-metrics.md |
+| "services with primary tag", "filter services by tag" | Filtering Services by Primary Tags | service-primary-tags.md |
+| Metric units, types, or which dimensions a metric has | All `dt.service.*` metrics | service-metrics-catalog.md |
 | "JVM GC", "Java memory", "heap" | Runtime-Specific (Java) | java.md |
 | "Node.js event loop", "V8 heap" | Runtime-Specific (Node.js) | nodejs.md |
 | ".NET CLR", "GC generation" | Runtime-Specific (.NET) | dotnet.md |
@@ -251,7 +308,7 @@ this skill does not contain configuration how-tos.
 **1. Metrics-based (timeseries)**
 - **Use for:** Standard monitoring, dashboards, alerting
 - **Pattern:** `timeseries <metric> = <aggregation>(<metric_name>), by: {dimensions}`
-- **Files:** service-metrics.md, all runtime-specific files
+- **Files:** service-metrics.md, the metric-family references, all runtime-specific files
 
 **2. Span-based (fetch spans)**
 - **Use for:** Complex filtering, custom logic, detailed analysis
@@ -320,13 +377,21 @@ this skill does not contain configuration how-tos.
 | Runtime metrics missing | Wrong technology or no OneAgent | Confirm the runtime is supported and OneAgent is active |
 | `dt.smartscape.service` returns SmartscapeId, not name | Need entity name resolution | Use `getNodeName(dt.smartscape.service)` |
 | Error rate always zero | Using wrong failure metric | Use `dt.service.request.failure_count`, not custom fields |
+| Multi-metric `timeseries` returns no or few rows | Default `union: false` keeps only rows present in every metric; messaging, FaaS, and database failure counters only have data after a failure, and publishers and consumers are different services | Add `union: true` and `coalesce(<field>, 0)` |
+| Filtering `smartscapeNodes "SERVICE"` by `primary_tags.*` returns nothing | Primary tags are not on SERVICE nodes | Filter a `dt.service.*` metric; see service-primary-tags.md |
 
 ---
 
 ## References
 
 **Core Service Monitoring:**
-- [references/service-metrics.md](references/service-metrics.md) - Complete RED metrics, SLA tracking, service mesh queries
+- [references/service-metrics.md](references/service-metrics.md) - RED metrics, SLA tracking, span-based service analysis
+- [references/messaging-metrics.md](references/messaging-metrics.md) - Messaging: publish, receive, process, consumer lag
+- [references/faas-metrics.md](references/faas-metrics.md) - FaaS invocations: cold starts, triggers, failures
+- [references/database-metrics.md](references/database-metrics.md) - Outbound database queries per service
+- [references/service-mesh-metrics.md](references/service-mesh-metrics.md) - Service mesh ingress performance
+- [references/service-metrics-catalog.md](references/service-metrics-catalog.md) - Metric types, units, and dimensions of all `dt.service.*` metrics
+- [references/service-primary-tags.md](references/service-primary-tags.md) - Filtering services by primary tags via service metrics
 
 **Runtime-Specific Monitoring:**
 - [references/java.md](references/java.md) - Java/JVM monitoring

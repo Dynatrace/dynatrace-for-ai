@@ -33,7 +33,8 @@ AI/GenAI workloads.
 - **DT-generated findings re-emit every scan run (~15 min)** for all scanned
   processes, hosts, and K8s nodes. Treat the 30m window as the current-cycle
   snapshot and **dedup on `finding.id`**.
-- **DT provenance**: `event.provider == "Dynatrace" OR product.vendor == "Dynatrace"`.
+- **DT provenance** (first filter, own line): `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` (all Dynatrace-generated
+  findings, whatever their `event.provider`; no vendor/provider filter needed; events with no source count as Dynatrace).
 - **AI scoping path**: `GENAI_SERVICE -> SERVICE -> PROCESS` from
   [identity-mapping.md § Path 3](identity-mapping.md#path-3--ai-service--runtime-process-genai_service--service--process).
 - **New AI-workload vulnerabilities require a prior-window anti-join** on the
@@ -87,8 +88,8 @@ topology. If that topology is empty, there are no monitored AI workloads — say
 
 ```dql
 fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "VULNERABILITY_FINDING"
-     AND (event.provider == "Dynatrace" OR product.vendor == "Dynatrace")
      AND dt.smartscape_source.type == "PROCESS"
 | dedup {finding.id}, sort:{timestamp desc}
 ```
@@ -103,8 +104,8 @@ Resolve names before the `summarize` so both the severity totals and the list of
 
 ```dql
 fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "VULNERABILITY_FINDING"
-     AND (event.provider == "Dynatrace" OR product.vendor == "Dynatrace")
      AND dt.smartscape_source.type == "PROCESS"
      AND product.feature == "Library Vulnerability Analytics"
      AND isNotNull(finding.id) AND isNotNull(vulnerability.id)
@@ -147,8 +148,8 @@ Run this query only when the user explicitly asks for a per-service breakdown or
 
 ```dql
 fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "VULNERABILITY_FINDING"
-     AND (event.provider == "Dynatrace" OR product.vendor == "Dynatrace")
      AND dt.smartscape_source.type == "PROCESS"
      AND product.feature == "Library Vulnerability Analytics"
      AND isNotNull(finding.id) AND isNotNull(vulnerability.id)
@@ -192,10 +193,10 @@ reporting an empty result and do not say "nothing new" without it.
 
 ```dql
 fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "VULNERABILITY_FINDING"
 | filter product.feature == "Library Vulnerability Analytics"
 | filter in(dt.security.risk.level, {"CRITICAL","HIGH"})
-| filter event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
 | filter dt.smartscape_source.type == "PROCESS"
 | filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id) AND isNotNull(dt.smartscape.process)
 | dedup {finding.id}, sort:{timestamp desc}
@@ -214,10 +215,10 @@ fetch security.events, from:now()-30m
 // Anti-join at {genai_service.id, vulnerability.id} — suppresses any CVE already known for this service
 | join kind:outer, on:{genai_service.id, vulnerability.id}, [
     fetch security.events, from:-90m, to:-60m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter event.type == "VULNERABILITY_FINDING"
     | filter product.feature == "Library Vulnerability Analytics"
     | filter in(dt.security.risk.level, {"CRITICAL","HIGH"})
-    | filter event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
     | filter dt.smartscape_source.type == "PROCESS"
     | filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id) AND isNotNull(dt.smartscape.process)
     | dedup {finding.id}, sort:{timestamp desc}

@@ -75,7 +75,7 @@ fetch security.events, from:now()-1h
   - [K8s Workload Coverage (count by provider/product)](#k8s-workload-coverage-count-by-providerproduct)
   - [K8s workloads with container images that have no security findings](#k8s-workloads-with-container-images-that-have-no-security-findings)
   - [Cloud Entity Coverage (count by provider/product)](#cloud-entity-coverage-count-by-providerproduct)
-  - [Host Coverage by IP Match (count by provider/product)](#host-coverage-by-ip-match-count-by-providerproduct)
+  - [Host Coverage by IP, then Host Name (count by provider/product)](#host-coverage-by-ip-then-host-name-count-by-providerproduct)
 - [AI-Process Coverage](#ai-process-coverage)
 - [Coverage Donut Variants (smartscapeNodes-driven)](#coverage-donut-variants-smartscapenodes-driven)
 - [Enrichment vs. Coverage](#enrichment-vs-coverage)
@@ -98,8 +98,8 @@ cadence); without `from:` the query silently falls back to the 2h default.
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.type == "VULNERABILITY_SCAN" AND product.vendor=="Dynatrace"
-| filter dt.smartscape_source.type == "PROCESS"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_SCAN" AND dt.smartscape_source.type == "PROCESS"
 ```
 
 **Covered processes — Third-party Vulnerability Analytics** (deduplicated per
@@ -107,8 +107,8 @@ process):
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.type == "VULNERABILITY_SCAN" AND product.vendor=="Dynatrace"
-| filter dt.smartscape_source.type == "PROCESS"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_SCAN" AND dt.smartscape_source.type == "PROCESS"
 | filterOut product.feature == "Code-level Vulnerability Analytics"
 | dedup dt.smartscape.process
 ```
@@ -117,8 +117,8 @@ fetch security.events, from:now()-30m
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.type == "VULNERABILITY_SCAN" AND product.vendor=="Dynatrace"
-| filter dt.smartscape_source.type == "PROCESS"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_SCAN" AND dt.smartscape_source.type == "PROCESS"
 | filter product.feature == "Code-level Vulnerability Analytics"
 | dedup dt.smartscape.process
 ```
@@ -179,8 +179,8 @@ smartscapeNodes HOST
 | dedup id
 | lookup [
     fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter event.type == "VULNERABILITY_SCAN"
-    | filter product.vendor == "Dynatrace" or event.provider == "Dynatrace"
     | filter dt.smartscape_source.type == "PROCESS"
     | filterOut product.feature == "Code-level Vulnerability Analytics"
     | fieldsKeep dt.smartscape.host
@@ -200,8 +200,8 @@ smartscapeNodes HOST
 | dedup id
 | lookup [
     fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter event.type == "VULNERABILITY_SCAN"
-    | filter product.vendor == "Dynatrace" or event.provider == "Dynatrace"
     | filter dt.smartscape_source.type == "PROCESS"
     | filterOut product.feature == "Code-level Vulnerability Analytics"
     | fieldsKeep dt.smartscape.host
@@ -230,8 +230,8 @@ smartscapeNodes HOST
 | expand product.feature
 | join [
     fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter event.type == "VULNERABILITY_SCAN"
-    | filter product.vendor == "Dynatrace" or event.provider == "Dynatrace"
     | fields dt.smartscape.host, product.feature = coalesce(product.feature, "Third-party Vulnerability Analytics")
     | dedup {dt.smartscape.host, product.feature}
   ], kind: leftOuter,
@@ -316,7 +316,7 @@ smartscapeNodes {K8S_DEPLOYMENT, K8S_CRONJOB, K8S_DAEMONSET, K8S_JOB, K8S_STATEF
 | fields id, containerNames=name
 | join [
   fetch security.events
-  | filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
+  | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
   | filter exists(dt.smartscape_source.id)
   | filterOut isNull(event.type) or isNull(object.id)
   | dedup dt.smartscape_source.id, event.provider, product.name
@@ -335,7 +335,7 @@ smartscapeNodes {K8S_DEPLOYMENT, K8S_CRONJOB, K8S_DAEMONSET, K8S_JOB, K8S_STATEF
   | fields dt.k8s.workload.id, container.image.digest
   | join [
     fetch security.events
-    | filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
+    | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
     | filter isNotNull(container_image.digest)
     | filterOut isNull(event.type) or isNull(object.id)
     | dedup event.provider, product.name, container_image.digest
@@ -404,7 +404,7 @@ smartscapeNodes "*"
 | filter exists(cloud.provider)
 | join [
   fetch security.events
-  | filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
+  | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
   | filterOut isNull(event.type) or isNull(object.id)
   | filter exists(dt.smartscape_source.id)
   | dedup dt.smartscape_source.id, event.provider, product.name
@@ -418,32 +418,65 @@ smartscapeNodes "*"
 | sort Entities desc
 ```
 
-### Host Coverage by IP Match (count by provider/product)
+### Host Coverage by IP, then Host Name (count by provider/product)
 
-Matches via IP address. The inner join also counts findings/scans per IP to
-enable filtering if needed.
+Resolves each external event to a HOST first (**IP first, host name as fallback**), then left-joins the
+resolved host ids onto the Smartscape denominator. The name arm is decided per event, not per expanded IP
+row: an event with several IPs covers every host its IPs resolve to, and its host name is consulted only
+when NO IP resolved, so a name never marks a second host covered next to an IP match. Deciding coverage per host id, not per IP, means a host
+with several IPs is never counted both Covered and Not covered, and a host is never inflated by the
+number of its IPs or events. A host covered by several products appears once under each product.
 
 ```dql
 smartscapeNodes HOST
-| fields id, name, ip
-| expand host.ip=ip
+| fields id, name
 | join [
-  fetch security.events
-  | filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
-  | filterOut isNull(event.type) or isNull(object.id)
-  | filterOut isNull(host.ip)
-  | expand host.ip
-  | fieldsAdd host.ip=ip(host.ip)
-  | summarize {
-      Findings=countIf(in(event.type,{"VULNERABILITY_FINDING","DETECTION_FINDING","COMPLIANCE_FINDING"})),
-      Scans=countIf(in(event.type,{"VULNERABILITY_SCAN","COMPLIANCE_SCAN"}))
-    }, by:{host.ip, event.provider, product.name}
-], kind:leftOuter, on:{host.ip}, fields:{event.provider, product.name}
+    fetch security.events
+    | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
+    | filterOut isNull(event.type) or isNull(object.id) or (isNull(host.ip) and isNull(host.name))
+    | fieldsAdd hostNameKey=lower(host.name)
+    | expand host.ip
+    | fieldsAdd host.ip=ip(host.ip)
+    | join [
+        smartscapeNodes HOST
+        | fields id, ip
+        | expand host.ip=ip
+      ], kind:leftOuter, on:{host.ip}, fields:{hostIdByIp=id}
+    // Name arm: only names that identify exactly one HOST
+    | join [
+        smartscapeNodes HOST
+        | fieldsAdd hostNameKey=lower(name)
+        | summarize {nameMatches=count(), id=takeFirst(id)}, by:{hostNameKey}
+        | filter nameMatches==1
+      ], kind:leftOuter, on:{hostNameKey}, fields:{hostIdByName=id}
+    // Back to one row per event: every host its IPs resolved to (nulls removed)
+    | summarize {ipHostIds=collectDistinct(hostIdByIp)}, by:{event.id, event.provider, product.name, hostIdByName}
+    | fieldsAdd ipHostIds=arrayRemoveNulls(ipHostIds)
+    // IP wins; the name is used only when NO IP of the event resolved; unresolved events cannot cover any host
+    | fieldsAdd hostIds=if(arraySize(ipHostIds)>0, ipHostIds, else:if(isNotNull(hostIdByName), array(hostIdByName)))
+    | expand hostId=hostIds
+    | filter isNotNull(hostId)
+    | dedup {hostId, event.provider, product.name}
+    | fields hostId, event.provider, product.name
+  ], kind:leftOuter, on:{left[id]==right[hostId]}, fields:{event.provider, product.name}
 | fieldsAdd Product=if(isNotNull(event.provider) or isNotNull(product.name), product.name, else:"Not covered")
 | fieldsAdd Provider=if(isNotNull(event.provider) or isNotNull(product.name), event.provider, else:"Not covered")
 | summarize {Entities=countDistinctExact(id)}, by:{Provider, Product}
 | sort Entities desc
 ```
+
+**Gotchas**
+
+- **Never join on the raw host name.** Host names are not unique in Smartscape (one name was observed on
+  4 HOST nodes); a plain name join marks all of them covered by one scanner row. Only names that identify
+  exactly one HOST (`nameMatches==1`) match; an ambiguous name alone leaves its hosts uncovered.
+- **Expand AND convert the event-side IP** (`expand host.ip | fieldsAdd host.ip=ip(host.ip)`), or the IP
+  arm silently matches nothing.
+- **`host.ip` is a string for some providers and an array for others**; `expand` handles both and keeps
+  rows where it is null, so name-only scanner rows (e.g. Tenable) still cover their host. Pre-filter with
+  `isNull(host.ip) and isNull(host.name)`, not `isNull(host.ip)` alone.
+- **Names compare case-insensitively.** A FQDN versus a short name is NOT handled: such a host stays
+  Not covered rather than guessing a stripping rule.
 
 ---
 
@@ -461,15 +494,43 @@ process set in place of `smartscapeNodes PROCESS`.
 
 ### Host Coverage by Any External Product (donut)
 
+One row per host: Covered when any external event resolves to it by IP, then by host name (same
+resolution as [Host Coverage by IP, then Host Name](#host-coverage-by-ip-then-host-name-count-by-providerproduct)).
+
 ```dql
 smartscapeNodes HOST
 | dedup id
 | join [
     fetch security.events
-    | filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
-    | filter exists(host.ip)
-  ], on:{host.ip}, kind:leftOuter
-| summarize count(), by:{covered=if(isNotNull(event.provider), "Covered", else:"Not covered")}
+    | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
+    | filterOut isNull(event.type) or isNull(object.id) or (isNull(host.ip) and isNull(host.name))
+    | fieldsAdd hostNameKey=lower(host.name)
+    | expand host.ip
+    | fieldsAdd host.ip=ip(host.ip)
+    | join [
+        smartscapeNodes HOST
+        | fields id, ip
+        | expand host.ip=ip
+      ], kind:leftOuter, on:{host.ip}, fields:{hostIdByIp=id}
+    // Name arm: only names that identify exactly one HOST
+    | join [
+        smartscapeNodes HOST
+        | fieldsAdd hostNameKey=lower(name)
+        | summarize {nameMatches=count(), id=takeFirst(id)}, by:{hostNameKey}
+        | filter nameMatches==1
+      ], kind:leftOuter, on:{hostNameKey}, fields:{hostIdByName=id}
+    // Back to one row per event: every host its IPs resolved to (nulls removed)
+    | summarize {ipHostIds=collectDistinct(hostIdByIp)}, by:{event.id, event.provider, product.name, hostIdByName}
+    | fieldsAdd ipHostIds=arrayRemoveNulls(ipHostIds)
+    // IP wins; the name is used only when NO IP of the event resolved; unresolved events cannot cover any host
+    | fieldsAdd hostIds=if(arraySize(ipHostIds)>0, ipHostIds, else:if(isNotNull(hostIdByName), array(hostIdByName)))
+    | expand hostId=hostIds
+    | filter isNotNull(hostId)
+    | dedup hostId
+    | fieldsAdd matched=true
+    | fields hostId, matched
+  ], kind:leftOuter, on:{left[id]==right[hostId]}, fields:{matched}
+| summarize count(), by:{covered=if(isNotNull(matched), "Covered", else:"Not covered")}
 ```
 
 ### Host Coverage by Dynatrace Scan Events (donut)
@@ -523,5 +584,7 @@ See [entity-enrichment.md § K8s Workload Enrichment](entity-enrichment.md) for 
 5. **For cloud entities**, direct `dt.smartscape_source.id` match is sufficient
    — they don't go through the container abstraction.
 6. **For hosts**, prefer IP-based matching when the external scanner doesn't
-   carry Dynatrace entity IDs (most don't).
+   carry Dynatrace entity IDs (most don't), and fall back to the host name for
+   events whose IP is absent or unresolved. Match names only when they identify
+   exactly one HOST, and decide coverage per host id.
 7. **No default `dt.system.bucket` filter** — see SKILL.md best practice 8.

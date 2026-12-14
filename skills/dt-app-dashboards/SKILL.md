@@ -58,7 +58,7 @@ Carefully follow the workflow described in [references/create-update.md](referen
 - **Single value/gauge** (single numeric record): `singleValue`, `meterBar`, `gauge`
 - **Tabular** (any data shape): `table`, `raw`, `recordList`
 - **Distribution/status**: `histogram`, `honeycomb`
-- **Maps**: `choroplethMap`, `dotMap`, `connectionMap`, `bubbleMap`
+- **Maps**: `choropleth`, `dotMap`, `connectionMap`, `bubbleMap`
 - **Matrix**: `heatmap`, `scatterplot`
 
 Required field types per visualization: [references/tiles.md](references/tiles.md)

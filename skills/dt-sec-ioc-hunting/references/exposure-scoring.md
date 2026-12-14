@@ -76,7 +76,7 @@ Output pure Markdown (no fenced markdown wrapper).
 
 1. Section 1 - Threat Summary and Score
 2. Section 2 - Evidence Summary by Category
-3. Section 3 - Vulnerability Details (if CVE matches): one block per source, Dynatrace RVA and each third-party provider, counts never merged
+3. Section 3 - Vulnerability Details (if CVE matches): one block per source, Dynatrace RVA and each third-party provider, counts never merged; then, for any hunted CVE, a "Threat context: Dynatrace Vulnerability Feed" block (KEV, feed severity, packages, freshness; context only, never counted as evidence)
 4. Section 4 - Matched IP/URL/Domain Details (if detections/logs/spans match)
 5. Section 5 - Matched IoCs (Table A), the one coverage line, and the legs line (per-leg result, windows, optional executed-queries note)
 6. Section 6 - Affected and Related Entities (render each as `name (ID)`; list every entity the rollups returned)

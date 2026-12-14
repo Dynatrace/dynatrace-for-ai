@@ -10,8 +10,8 @@ external provider detections.
 > **Detections are one-shot events** — one `DETECTION_FINDING` row per detection, no
 > state-report dedup or vulnerability-level summarize. `DETECTION_FINDING` is the only
 > event type fully covered by the cross-provider summary pattern for both Dynatrace and
-> external sources (the null-safe Dynatrace-exclusion guard keeps DT RAP / Automated Detections and drops
-> the rest of Dynatrace's own events; see [all-security-events.md § Canonical Cross-Provider Query](all-security-events.md#canonical-cross-provider-query)). For vulnerabilities and compliance, pair it
+> external sources (the Dynatrace-exclusion guard, a `filterOut` of the native expression that spares `DETECTION_FINDING`,
+> keeps DT RAP / Automated Detections and drops the rest of Dynatrace's own events; see [all-security-events.md § Canonical Cross-Provider Query](all-security-events.md#canonical-cross-provider-query)). For vulnerabilities and compliance, pair it
 > with the Dynatrace RVA / SPM snapshot patterns.
 
 > **No mute / dismiss / suppress in `security.events`.** There is no equivalent of
@@ -44,6 +44,7 @@ external provider detections.
   - [Coverage breakdown by MITRE technique](#coverage-breakdown-by-mitre-technique)
   - [Filter detections by technique (single, or parent + sub)](#filter-detections-by-technique-single-technique-or-parent--sub-techniques)
   - [Untagged Automated Detections (rules missing MITRE)](#untagged-automated-detections-rules-missing-mitre)
+  - [Which providers carry MITRE tags (fill rate by provider)](#which-providers-carry-mitre-tags-fill-rate-by-provider)
 - [Automated Detections — Execution Summary](#automated-detections--execution-summary)
 - [External Detection Queries](#external-detection-queries)
   - [Threats & Exploits (T&E) App Compatibility](#threats--exploits-te-app-compatibility)
@@ -54,6 +55,7 @@ external provider detections.
 - [Detection Workflows](#detection-workflows)
   - [Simple detection count ("how many?")](#simple-detection-count-how-many)
   - [New findings within a time window (UC-G2)](#new-findings-within-a-time-window-uc-g2-for-detections)
+  - [Report rows: detections](#report-rows-detections)
   - [Detections by finding type (UC-D3)](#detections-by-finding-type-uc-d3)
   - [Detections over time (grouped by day or hour)](#detections-over-time-grouped-by-day-or-hour)
   - [Critical detections on a specific entity](#critical-detections-on-a-specific-entity)
@@ -66,13 +68,17 @@ external provider detections.
 
 | Source | Filter |
 |---|---|
-| All Dynatrace-generated detections (RAP + Automated Detections) | `event.type == "DETECTION_FINDING" AND product.vendor == "Dynatrace"` |
+| All Dynatrace-generated detections (RAP + Automated Detections) | `event.type == "DETECTION_FINDING" AND (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` |
 | **RAP only** (Runtime Application Protection via OneAgent) | `in(event.type, {"DETECTION_FINDING","SECURITY_EVENT"}) AND (product.name == "Runtime Application Protection" OR event.provider == "OneAgent")` |
 | Automated Detections only (custom / built-in rules) | `event.type == "DETECTION_FINDING" AND event.provider == "Dynatrace Automated Detections"` |
 | AutomationEngine (workflow detections) | `event.type == "DETECTION_FINDING" AND event.provider == "AutomationEngine"` |
-| All external providers | `event.type == "DETECTION_FINDING"` + `filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"` |
+| All external providers | `event.type == "DETECTION_FINDING"` + `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` |
 
-Default to the unified Dynatrace form (`product.vendor == "Dynatrace"`); split only when the
+Default to the unified Dynatrace form (the parenthesized native expression; it also covers rows
+whose `event.provider` is `OneAgent` or null, and events with no source, native by decision). For external data use the
+positive `in(dt.openpipeline.source, {...})` filter (it prunes the scan), never `!=` or `filterOut` of the built-in
+source. An integration with another source value is missed: find it with `summarize count(), by:{dt.openpipeline.source}`
+and add it to the list. Put the source condition in its own first `| filter` line. Split only when the
 user asks for RAP-only, Automated-Detections-only, or a specific provider. External detections
 share the `DETECTION_FINDING` type — query them together with the catch-all above, and narrow to
 one provider with
@@ -93,8 +99,8 @@ one provider with
 
 ```dql
 fetch security.events, from:now()-2h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "DETECTION_FINDING"
-| filter product.vendor == "Dynatrace"
 ```
 
 ### Widen-on-empty fallback (retrieval queries)
@@ -112,8 +118,8 @@ batches and are usually invisible in a 2h window (a 2h run returns only RAP). RA
 
 ```dql
 fetch security.events, from:now()-24h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "DETECTION_FINDING"
-| filter product.vendor == "Dynatrace"
 ```
 
 If 24h is still empty (sparse or new tenant), widen once more to `from:now()-7d` before concluding "no detections."
@@ -186,8 +192,8 @@ fetch security.events, from:now()-2h
 
 ```dql
 fetch security.events, from:now()-24h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "DETECTION_FINDING"
-     AND product.vendor == "Dynatrace"
      AND dt.security.risk.level == "CRITICAL"
 | summarize {
     detections = count(),
@@ -283,7 +289,7 @@ Apply on top of the Top attacker IPs query above; never by default.
 | User intent | Add this filter |
 |---|---|
 | "In-application attacks" / "RAP" / "OneAgent attacks" | `AND (product.name == "Runtime Application Protection" OR event.provider == "OneAgent")` |
-| "External tools" / "perimeter" / "cloud security findings" | `filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"` |
+| "External tools" / "perimeter" / "cloud security findings" | `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` |
 | A specific external provider | See [all-security-events.md § Scoping to a Specific Provider](all-security-events.md#scoping-to-a-specific-provider-any-finding-type) |
 
 ### `actor.ips` coverage check (when results look sparse)
@@ -355,7 +361,8 @@ injection cover Java + .NET + Go. Discover live values with the summarize query 
 
 Automated Detections rules can carry MITRE ATT&CK tags in the SD namespace `threat.attack.*` (technique,
 sub-technique, tactic — separate arrays). This is the only DT-native source of MITRE in `security.events`; RAP
-findings carry none. Field reference (types, examples, `.names` / `.version`) →
+findings carry none. Some ingested detection providers fill the same fields (CrowdStrike on every detection, `Agentic SIEM
+report rules`): filter on `event.provider == "Dynatrace Automated Detections"` only when the ask is about Dynatrace rules. Field reference (types, examples, `.names` / `.version`) →
 [data-model.md § DT Automated Detections](data-model.md#dt-automated-detections-eventprovider--dynatrace-automated-detections).
 
 > **Query rules:** use `in(value, array)` for exact-ID membership (fallback:
@@ -416,6 +423,30 @@ fetch security.events, from:now()-7d
 | sort Detections desc
 ```
 
+### Which providers carry MITRE tags (fill rate by provider)
+
+Before restricting a technique query to a provider, or when a technique hunt returns nothing and the question is
+whether any provider on this tenant ships ATT&CK at all, count the tagged detections per provider. One query, 24 h,
+every provider; it is the check that found CrowdStrike tagged on every detection when a skill still said only
+Automated Detections fills these fields. Measured over 24 h: wis70100 74 MB, uan 198 MB, demo-live 260 MB (the same
+count over 7 d scanned 1.8 to 3.8 GB, and the fill rate does not need the longer window). A provider with 0 here has no
+technique to hunt, and that is a property of the provider, not a clean result. Fill can also differ inside one provider:
+on wis70100 28 % of Automated Detections findings carry a technique (901 of 3,268), so use the untagged-rules audit above
+to see which rules.
+
+```dql
+fetch security.events, from:now()-24h
+| filter event.type == "DETECTION_FINDING"
+| summarize {
+    detections       = count(),
+    withTechnique    = countIf(arraySize(threat.attack.technique.ids) > 0),
+    withSubtechnique = countIf(arraySize(threat.attack.subtechnique.ids) > 0),
+    withTactic       = countIf(arraySize(threat.attack.tactic.ids) > 0)
+  }, by:{event.provider}
+| fieldsAdd techniqueFillPct = round(100.0 * withTechnique / detections, decimals:0)
+| sort detections desc
+```
+
 ---
 
 ## Automated Detections — Execution Summary
@@ -457,14 +488,15 @@ keyed by `{detection.id, detection.title}`, then append `| filter Findings == 0 
 ## External Detection Queries
 
 Ingested from external cloud-security and SIEM/SOAR tools via OpenPipeline — same `DETECTION_FINDING` type, different
-`event.provider` / `product.vendor`.
+`event.provider` / `product.name`; select them positively by ingest source with `in(dt.openpipeline.source, {...})`, not
+by provider.
 
 **All external detections (not Dynatrace-generated):**
 
 ```dql
 fetch security.events
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "DETECTION_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
 ```
 
 ### Threats & Exploits (T&E) App Compatibility
@@ -575,7 +607,7 @@ fixed-1h Dynatrace query, sorted latest first.
 
 ```dql-template
 fetch security.events, from:now()-${timeRange}
-| filterOut (event.provider == "Dynatrace" or product.vendor == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 | filter ("${findingID}"=="ALL" or finding.id == "${findingID}")
 | filter ("${scanID}"=="ALL" or scan.id == "${scanID}")
 | filter ("${title}"=="ALL" or contains(finding.title, "${title}")
@@ -583,7 +615,8 @@ fetch security.events, from:now()-${timeRange}
                             or contains(event.description, "${title}"))
 | append [
     fetch security.events, from:now()-1h
-    | filter (event.provider == "Dynatrace" or product.vendor == "Dynatrace") and event.type != "DETECTION_FINDING"
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type != "DETECTION_FINDING"
     | filter ("${findingID}"=="ALL" or finding.id == "${findingID}")
     | filter ("${scanID}"=="ALL" or scan.id == "${scanID}")
     | filter ("${title}"=="ALL" or contains(finding.title, "${title}")
@@ -632,9 +665,44 @@ fetch security.events, from:now()-24h
 | sort findings desc
 ```
 
-This works for **all** `*_FINDING` types (`VULNERABILITY_FINDING`, `DETECTION_FINDING`, `COMPLIANCE_FINDING`). For DT RVA,
-filter on `vulnerability.resolution.change_date` instead (see
-[vulnerabilities-lifecycle.md](vulnerabilities-lifecycle.md#new-vulnerabilities-in-the-last-24h--7-days-uc-v3)).
+This works for detections and for external `VULNERABILITY_FINDING` / `COMPLIANCE_FINDING` events. It does **not** work for
+Dynatrace RVA findings, whose `finding.time.created` is the per-scan emission time: use the scan-aware anti-join of
+[vulnerabilities-dynatrace.md § Report rows: native vulnerabilities](vulnerabilities-dynatrace.md#report-rows-native-vulnerabilities).
+
+### Report rows: detections
+
+Building blocks for a report: one row per detection finding in the common row shape of
+[SKILL.md § Report rows](../SKILL.md#report-rows-building-blocks-for-reports) (`Origin`, `Provider`, `Risk`, `Item`, `Title`,
+`finding.id`, `EventId`, `EventTs`, `EntityKey`, `EntityName`, `EntityType`). **One pipeline covers both origins:** `Origin` is `native` for events from the
+built-in security-events source (or with no source) and for `Dynatrace Automated Detections`, `external` for every other
+source, so ingested legacy OneAgent detections count as external; `Provider` is `event.provider`. No `append` is needed.
+The explicit `Dynatrace Automated Detections` arm keeps those rows native whatever source value they carry. `Item` and `Title` are `finding.title`. Substitute `<risk-levels>` and `<period>`;
+change nothing else. Compose with the [ranked summary tail](common-patterns.md#ranked-summary-tail).
+
+**New in `<period>`**: findings whose `finding.time.created` lies within `<period>` (see
+[New findings within a time window](#new-findings-within-a-time-window-uc-g2-for-detections)).
+
+```dql-template
+fetch security.events, from:now()-<period>
+| filter event.type == "DETECTION_FINDING"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| filter toTimestamp(finding.time.created) > now() - <period>
+| fieldsAdd Origin = if((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) or event.provider == "Dynatrace Automated Detections", "native", else: "external"), Provider = event.provider, Risk = dt.security.risk.level, Item = finding.title, Title = finding.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = coalesce(object.name, object.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+```
+
+**Current**: detection findings of the last `<period>` (use `2h` for a current-state view; widen-on-empty applies only to
+current-state questions).
+
+```dql-template
+fetch security.events, from:now()-<period>
+| filter event.type == "DETECTION_FINDING"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| fieldsAdd Origin = if((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) or event.provider == "Dynatrace Automated Detections", "native", else: "external"), Provider = event.provider, Risk = dt.security.risk.level, Item = finding.title, Title = finding.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = coalesce(object.name, object.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+```
 
 ### Detections by finding type (UC-D3)
 
@@ -728,13 +796,13 @@ fetch security.events, from:now()-24h
    `by:` (e.g. `dt.smartscape.host` alongside `host.name`).
 4. **Correlate with traces and audit events** — for RAP detections on a process load `dt-obs-tracing`; for settings /
    access-control changes around a detection use the audit trail.
-5. **Use `product.vendor == "Dynatrace"` for the all-Dynatrace form**; split by `event.provider` / `product.name` only
+5. **Use the parenthesized native expression `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` for the all-Dynatrace form** and the positive `in(dt.openpipeline.source, {...})` for external (never `!=` / `filterOut` of the built-in source); split by `event.provider` / `product.name` only
    when the user asks for one source (§ Provider Routing; RAP keeps the combined filter).
 6. **Default to cross-provider scope for attacker / target analytics** — `actor.ips`, `finding.type`,
    `dt.security.risk.level`, `object.id` are SD-canonical across RAP, Automated Detections, and external providers.
    Narrow only on an explicit ask; if results look sparse, run the
    [§ `actor.ips` coverage check](#actorips-coverage-check-when-results-look-sparse) first.
-7. **MITRE lives in `threat.attack.*` arrays** (Automated Detections only) — `in(value, array)` membership; parent + all
+7. **MITRE lives in `threat.attack.*` arrays** (Automated Detections and the external providers that ship ATT&CK, e.g. CrowdStrike; RAP and most other providers leave them null) — `in(value, array)` membership; parent + all
    sub-techniques needs an OR across `technique.ids` and `subtechnique.ids`.
 8. **`finding.action` is the RAP block-vs-monitor signal** (`Blocked` / `Audited` / `Allowlisted`), not `event.outcome`.
 9. **`actor.ips` is `ipAddress[]` — `expand` then `ip()` cast** before IP comparisons

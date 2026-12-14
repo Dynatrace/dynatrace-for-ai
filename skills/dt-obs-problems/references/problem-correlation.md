@@ -15,7 +15,7 @@ Correlate problems with logs, events, and other telemetry from affected entities
 - [Root Cause Correlation](#root-cause-correlation)
 - [Best Practices](#best-practices)
 - [Advanced Patterns](#advanced-patterns)
-- [New Log Patterns in the Problem Window](#new-log-patterns-in-the-problem-window)
+- [New Log Patterns](#new-log-patterns)
 - [Related Documentation](#related-documentation)
 
 ## Overview
@@ -489,7 +489,13 @@ fetch dt.davis.problems, from:now() - 24h
 | sort time_bucket asc
 ```
 
-## New Log Patterns in the Problem Window
+## New Log Patterns
+
+Use [problem-log-pattern-changes.md](problem-log-pattern-changes.md) when the problem has a log anomaly event (only services and
+Kubernetes deployments have them). It finds the new, missing and changed log patterns against a baseline and gives each pattern
+a link to the Logs app. Its windows come from the log anomaly event, because the event can start before the problem does.
+
+When it does not apply (the problem has no log anomaly event, or the pattern extractor is not available), use this query as the fallback.
 
 Before you accept a change as the trigger, look for log patterns that are new in the window: a
 feature flag or a config reload logs where no event exists. Records can hold several lines and

@@ -1,10 +1,26 @@
 # Service Metrics Reference
 
-Complete reference for service performance monitoring, including RED metrics, advanced service analysis, and service mesh monitoring.
+Request-level service performance: RED metrics (rate, errors, duration) and span-based analysis.
+
+Other metric families have their own reference:
+
+| Topic | Reference |
+|-------|-----------|
+| Metric types, units, and dimensions of all `dt.service.*` metrics | [service-metrics-catalog.md](service-metrics-catalog.md) |
+| Messaging: publish, receive, process, consumer lag | [messaging-metrics.md](messaging-metrics.md) |
+| FaaS invocations: cold starts, triggers, failures | [faas-metrics.md](faas-metrics.md) |
+| Outbound database queries | [database-metrics.md](database-metrics.md) |
+| Service mesh ingress | [service-mesh-metrics.md](service-mesh-metrics.md) |
+| Finding or filtering services by primary tags | [service-primary-tags.md](service-primary-tags.md) |
+
+## Contents
+
+- [Service Metrics (RED Metrics)](#service-metrics-red-metrics)
+- [Advanced Service Performance Analysis](#advanced-service-performance-analysis)
 
 ---
 
-## Part 1: Service Metrics (RED Metrics)
+## Service Metrics (RED Metrics)
 
 Monitor service performance, failures, and traffic using metrics-based timeseries queries.
 
@@ -57,6 +73,7 @@ timeseries recent_avg = avg(dt.service.request.response_time), by: {dt.service.n
   timeseries baseline_avg = avg(dt.service.request.response_time), by: {dt.service.name}, shift: -15m
   | fieldsAdd baseline_avg_ms = arrayAvg(baseline_avg) / 1000
 ]
+| summarize {recent_avg_ms = takeMax(recent_avg_ms), baseline_avg_ms = takeMax(baseline_avg_ms)}, by: {dt.service.name}
 | fieldsAdd degradation_pct = (recent_avg_ms - baseline_avg_ms) * 100 / baseline_avg_ms
 | filter degradation_pct > 50
 | sort degradation_pct desc
@@ -132,6 +149,8 @@ timeseries recent_total = sum(dt.service.request.count, scalar: true), by: {dt.s
 | append [
   timeseries baseline_total = sum(dt.service.request.count, scalar: true), by: {dt.service.name}, from: -60m, to: -30m
 ]
+| summarize {recent_total = takeMax(recent_total), baseline_total = takeMax(baseline_total)}, by: {dt.service.name}
+| fieldsAdd recent_total = coalesce(recent_total, 0)
 | fieldsAdd growth_pct = ((recent_total - baseline_total) * 100.0) / baseline_total
 | filter baseline_total > 100
 | sort growth_pct desc
@@ -164,103 +183,9 @@ timeseries {
 
 ---
 
-## Part 2: Service Messaging Metrics
+## Advanced Service Performance Analysis
 
-Monitor message-based service communication including publishing, receiving, and processing of messages via queues and topics.
-
-**Key Metrics:**
-
-| Metric Key | Description | Unit |
-|------------|-------------|------|
-| `dt.service.messaging.publish.count` | Messages sent to queues or topics | count |
-| `dt.service.messaging.receive.count` | Messages received from queues or topics | count |
-| `dt.service.messaging.process.count` | Messages successfully processed | count |
-| `dt.service.messaging.process.failure_count` | Messages that failed processing | count |
-
-### Message Throughput
-
-#### Publish and Receive Rate
-
-```dql
-timeseries {
-  published = sum(dt.service.messaging.publish.count),
-  received = sum(dt.service.messaging.receive.count)
-}, by: {dt.service.name}
-```
-
-#### Processing Success and Failure Rate
-
-```dql
-timeseries {
-  processed = sum(dt.service.messaging.process.count),
-  failed = sum(dt.service.messaging.process.failure_count)
-}, by: {dt.service.name}
-| fieldsAdd failure_rate_pct = (failed[] * 100.0) / (processed[] + failed[])
-```
-
-### Message Processing Failures
-
-#### Services with Highest Processing Failures
-
-```dql
-timeseries failures = sum(dt.service.messaging.process.failure_count), by: {dt.service.name}
-| fieldsAdd total_failures = arraySum(failures)
-| filter total_failures > 0
-| sort total_failures desc
-```
-
-#### Processing Failure Spike Detection
-
-```dql
-timeseries failures = sum(dt.service.messaging.process.failure_count), by: {dt.service.name}
-| fieldsAdd {
-    max_failures = arrayMax(failures),
-    avg_failures = arrayAvg(failures),
-    spike_ratio = arrayMax(failures) / arrayAvg(failures)
-  }
-| filter spike_ratio > 3 and arraySum(failures) > 10
-| sort spike_ratio desc
-```
-
-### Consumer Lag Analysis
-
-#### Publish vs Receive Rate Comparison
-
-```dql
-timeseries {
-  published = sum(dt.service.messaging.publish.count),
-  received = sum(dt.service.messaging.receive.count)
-}, by: {dt.service.name}
-| fieldsAdd lag_indicator = published[] - received[]
-| filter arrayAvg(lag_indicator) > 0
-| sort lag_indicator desc
-```
-
-### Combined Messaging Overview
-
-#### Full Messaging Pipeline Health
-
-```dql
-timeseries {
-  published = sum(dt.service.messaging.publish.count),
-  received = sum(dt.service.messaging.receive.count),
-  processed = sum(dt.service.messaging.process.count),
-  failed = sum(dt.service.messaging.process.failure_count)
-}, by: {dt.service.name}
-| fieldsAdd
-    total_published = arraySum(published),
-    total_received = arraySum(received),
-    total_processed = arraySum(processed),
-    total_failed = arraySum(failed)
-| fieldsAdd processing_failure_rate = if(total_processed + total_failed > 0, (total_failed * 100.0) / (total_processed + total_failed), else: 0)
-| sort total_failed desc
-```
-
----
-
-## Part 3: Advanced Service Performance Analysis
-
-Span-based queries for complex service analysis requiring flexible filtering and custom aggregations. For standard metric monitoring, use timeseries queries in Part 1.
+Span-based queries for complex service analysis requiring flexible filtering and custom aggregations. For standard metric monitoring, use the timeseries queries above.
 
 ### SLA Compliance Tracking
 
@@ -413,120 +338,4 @@ fetch spans, from: now() - 2h
 
 ---
 
-## Part 4: Service Mesh Metrics
-
-Monitor service mesh ingress performance, failures, and traffic patterns.
-
-### Mesh Response Time
-
-#### Basic Mesh Performance
-
-```dql
-timeseries response_time = avg(dt.service.request.service_mesh.response_time), by: {dt.service.name}
-| fieldsAdd avg_response_ms = arrayAvg(response_time) / 1000
-| sort avg_response_ms desc
-
-```
-
-**Key Metrics:**
-
-- `dt.service.request.service_mesh.response_time`: Mesh ingress response time (microseconds)
-- `dt.service.request.service_mesh.count`: Mesh request count
-- `dt.service.request.service_mesh.failure_count`: Mesh failure count
-
-#### Mesh vs Direct Overhead
-
-```dql
-timeseries {
-    direct_p95 = percentile(dt.service.request.response_time, 95),
-    mesh_p95 = percentile(dt.service.request.service_mesh.response_time, 95)
-  }, by: {dt.service.name}
-| fieldsAdd direct_p95_ms = direct_p95[] / 1000, mesh_p95_ms = mesh_p95[] / 1000
-| fieldsAdd mesh_overhead = mesh_p95_ms[] - direct_p95_ms[]
-| filter arrayAvg(mesh_overhead) > 0
-| sort mesh_overhead desc
-```
-
-#### Mesh Performance Degradation
-
-```dql
-timeseries recent_avg = avg(dt.service.request.service_mesh.response_time), by: {dt.service.name}, from: now() - 15m
-| fieldsAdd recent_avg_ms = arrayAvg(recent_avg) / 1000
-| append [
-  timeseries baseline_avg = avg(dt.service.request.service_mesh.response_time), by: {dt.service.name}, from: now() - 30m, to: now() - 15m
-  | fieldsAdd baseline_avg_ms = arrayAvg(baseline_avg) / 1000
-]
-| fieldsAdd degradation_pct = (recent_avg_ms - baseline_avg_ms) * 100 / baseline_avg_ms
-| filter degradation_pct > 30
-| sort degradation_pct desc
-```
-
-### Mesh Failures
-
-#### Mesh Error Rate
-
-```dql
-timeseries {
-    total_requests = sum(dt.service.request.service_mesh.count),
-    failures = sum(dt.service.request.service_mesh.failure_count)
-  }, by: {dt.service.name}
-| fieldsAdd error_rate_pct = (failures[] * 100.0) / total_requests[]
-| filter arrayAvg(error_rate_pct) > 0
-
-```
-
-#### Mesh Failures by Status Code
-
-```dql
-timeseries {
-    requests = sum(dt.service.request.service_mesh.count),
-    failures = sum(dt.service.request.service_mesh.failure_count)
-  }, by: {dt.service.name, http.response.status_code}
-| fieldsAdd failure_pct = (failures[] * 100.0) / requests[]
-
-```
-
-### Mesh Traffic
-
-#### Mesh Request Volume
-
-```dql
-timeseries requests = sum(dt.service.request.service_mesh.count), by: {dt.service.name}
-| fieldsAdd total_requests = arraySum(requests)
-| sort total_requests desc
-
-```
-
-#### Mesh gRPC Traffic
-
-```dql
-timeseries {
-    requests = sum(dt.service.request.service_mesh.count),
-    failures = sum(dt.service.request.service_mesh.failure_count)
-  }, by: {dt.service.name, rpc.grpc.status_code}
-| filter isNotNull(rpc.grpc.status_code)
-
-```
-
-### Mesh Kubernetes Context
-
-#### Mesh Performance by Workload
-
-```dql
-timeseries {
-    response_time = avg(dt.service.request.service_mesh.response_time),
-    failures = sum(dt.service.request.service_mesh.failure_count),
-    total = sum(dt.service.request.service_mesh.count)
-  }, by: {k8s.workload.name, k8s.namespace.name}
-| fieldsAdd response_time_ms = response_time[] / 1000, error_rate = failures[] * 100.0 / total[]
-```
-
-#### Mesh Multi-Cluster Performance
-
-```dql
-timeseries {
-    avg_response = avg(dt.service.request.service_mesh.response_time),
-    p95_response = percentile(dt.service.request.service_mesh.response_time, 95)
-  }, by: {k8s.cluster.name, dt.service.name}
-| fieldsAdd avg_response_ms = avg_response[] / 1000, p95_response_ms = p95_response[] / 1000
-```
+**← Back to**: [Application Services Skill](../SKILL.md) · [Service Metrics Catalog](service-metrics-catalog.md)

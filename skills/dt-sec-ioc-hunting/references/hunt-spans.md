@@ -8,6 +8,7 @@ outbound (client) spans in one combined pass. Matches IPs, Domains, and URLs.
 - [Supported IoC Types](#supported-ioc-types)
 - [Combined Template (adapted from Threat Exposure Analysis dashboard, tile 31)](#combined-template-adapted-from-threat-exposure-analysis-dashboard-tile-31)
   - [Optional: per-direction grouping (higher-signal)](#optional-per-direction-grouping-higher-signal)
+- [Domain / URL-only pass (index-assisted)](#domain--url-only-pass-index-assisted)
 - [Default Timeframe and Widening](#default-timeframe-and-widening)
 - [Secondary Observable Extraction](#secondary-observable-extraction)
 - [Why Combined (Inbound + Outbound)](#why-combined-inbound--outbound)
@@ -134,6 +135,81 @@ specific rollups, split the summarize into two passes over the same matched set:
 
 Keep the same entity collectors. Use the combined default unless a hunt
 specifically needs inbound vs outbound separation.
+
+## Domain / URL-only pass (index-assisted)
+
+Use this template **instead of the combined template, only for a chunk that has no IPs** (domains and URLs only).
+The reason is cost. A typed IP clause (`client.ip`, `server.resolved_ips`, `request_attribute.SourceIP`) cannot use
+the index, and OR-ing even one of them into the filter turns the whole query into a full scan: on wis70100 over 30 min,
+IPs and domains together scanned 558 MB, IPs alone 560 MB, and 50 domains in the combined form 533 MB. The same
+domains filtered on the string fields alone scanned 17 MB on wis70100 (20 domains, 60 clauses, 0 rows, 30 min). On
+live-demo (30 min) two absent domains and one URL scanned 85 MB with `contains` clauses, against 978 MB to read
+`url.full` of every span.
+The saving is for the clean case, the usual result of a hunt: a domain that is present in the spans still reads its
+matching spans (530 MB for `lab.dynatrace.org` on wis70100, 30 min), and an absent one reads about 20 MB.
+When the request has IPs, run the combined template: its IP clauses already force the full scan, so a second domain
+query would only add a query.
+
+- **Never use `matchesPhrase` on an IP-typed field.** `matchesPhrase(client.ip, "10.107.130.0")` returned 0 rows where
+  `in(client.ip, toIp("10.107.130.0"))` returned 8,827, and `matchesPhrase(server.resolved_ips, ...)` returned 0 against
+  62,984. It scans 30 MB and looks cheap, but the zero is false. The IP clauses of the combined template stay typed.
+- **String fields only:** `http.host`, `server.address`, `url.full`, filtered with `contains`, the same substring test
+  as the `matched*` lines below, so the prefilter never drops a span the exact test would keep. **Do not use
+  `matchesPhrase` here.** It matches whole tokens, so an IoC that ends or starts inside a token is a false clean
+  zero: on live-demo (30 min) `contains(url.full, "http://quot")` matched 3,522 spans where
+  `matchesPhrase(url.full, "http://quot")` matched 0, and a URL IoC ending `/payload` would miss a span whose URL ends
+  `/payload123`. `contains` read the same bytes in the clean case (85 MB against 87 MB for three IoCs).
+- **Clause budget.** A domain takes 3 clauses (`http.host`, `server.address`, `url.full`), a URL 1 (`url.full`); a query
+  takes about 60 in all (`EXPRESSION_TOO_DEEPLY_NESTED` at 113 clauses, and a balanced OR tree fails with
+  `EXPRESSION_TOO_MANY_SUB_EXPRESSIONS`), so one chunk holds at most 20 domains, or fewer with URLs. Split larger sets
+  into chunks and merge the rollups outside DQL. DQL-escape URLs as in `ioc-intake.md`.
+
+```dql-template
+fetch spans, from:now()-30m
+| filter contains(http.host, "<domain1>") or contains(server.address, "<domain1>") or contains(url.full, "<domain1>")
+  or contains(url.full, "<url1>")
+| filter in(span.kind, {"client", "server"})
+| filter span.kind == "client" OR request.is_root_span == true
+| fieldsAdd Domains = array("<domain1>"),
+            URLs    = array("<url1>")
+| fieldsAdd matchedDomains = arrayRemoveNulls(iCollectArray(
+    if(http.host == Domains[]
+       OR server.address == Domains[]
+       OR contains(url.full, Domains[]),
+       Domains[]
+    )))
+| fieldsAdd matchedURLs = arrayRemoveNulls(iCollectArray(
+    if(contains(url.full, URLs[]),
+       URLs[]
+    )))
+| fieldsAdd `Matched observables` = arrayFlatten(arrayConcat(matchedDomains, matchedURLs))
+| expand `Matched observables`
+| filter isNotNull(`Matched observables`)
+| summarize {
+    span_count          = count(),
+    client_ips          = arrayRemoveNulls(collectDistinct(client.ip, maxLength: 100)),
+    spans               = collectDistinct(span.name, maxLength: 100),
+    services            = collectDistinct(dt.service.name, maxLength: 100),
+    process_groups      = collectDistinct(dt.process_group.id, maxLength: 100),
+    smartscape_services = collectDistinct(dt.smartscape.service, maxLength: 100),
+    hosts               = collectDistinct(host.name, maxLength: 100),
+    k8s_namespaces      = collectDistinct(k8s.namespace.name, maxLength: 100),
+    k8s_workloads       = collectDistinct(k8s.workload.name, maxLength: 100),
+    k8s_clusters        = collectDistinct(k8s.cluster.name, maxLength: 100),
+    k8s_pods            = collectDistinct(k8s.pod.name, maxLength: 100),
+    k8s_nodes           = collectDistinct(k8s.node.name, maxLength: 100),
+    smartscape_containers = collectDistinct(dt.smartscape.container, maxLength: 100),
+    aws_resource_ids    = collectDistinct(aws.resource.id, maxLength: 100),
+    source_ips          = arrayRemoveNulls(collectDistinct(request_attribute.SourceIP, maxLength: 50)),
+    resolved_ips        = arrayRemoveNulls(collectDistinct(server.resolved_ips, expand: true, maxLength: 50))
+  }, by: {`Matched observables`, span.kind}
+| fieldsAdd ips_capped = arraySize(source_ips) >= 49 OR arraySize(resolved_ips) >= 49 OR arraySize(client_ips) >= 99
+| sort span_count desc
+| limit 500
+```
+
+Omit the URL clauses and `URLs` (or the domain clauses and `Domains`) when the chunk has none, together with their
+`matched*` line. The rollup, its limit and the reading rules are those of the combined template.
 
 ## Default Timeframe and Widening
 
