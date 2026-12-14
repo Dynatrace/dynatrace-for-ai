@@ -105,7 +105,11 @@ Notes:
   **Consequence:** ranking on `total` alone promotes scheduled jobs to the top of the
   migration list. When a high-`total` zone has a flat `intervals` array, say so
   explicitly — the question for that zone is *"what job is polling this, and does
-  that job need migrating?"*, not *"which team depends on this?"*. A zone whose `intervals`
+  that job need migrating?"*, not *"which team depends on this?"*. Do not spend queries
+  hunting the job on the tenant: the usage metric carries only the zone ID and name,
+  Grail query events do not name classic zones, and audit events record classic API
+  calls without their parameters. Run the three-form search for SLOs and metric events
+  that reference the zone, then ask the customer. A zone whose `intervals`
   array dips to zero in some buckets and spikes in others is showing a human-usage
   pattern — those empty buckets are nights and weekends, not gaps in the data. That
   is a different thing from a zone with no queries at all, which is covered above.

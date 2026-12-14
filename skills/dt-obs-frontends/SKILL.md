@@ -1,6 +1,6 @@
 ---
 name: dt-obs-frontends
-description: Real User Monitoring (RUM) on Dynatrace — web and mobile frontends. Core Web Vitals, user sessions, page performance, frontend-backend linking, and frontend error analysis — exceptions and stack traces, failed requests (HTTP errors, CORS, timeouts), mobile crashes and ANR, CSP violations, and reported errors (`error.type`). Query via `user.events`, `user.sessions`, and `dt.frontend.*` metrics. Does NOT cover synthetic monitoring (HTTP/browser/network checks), backend service errors, or log errors — those are separate domains.
+description: Real User Monitoring (RUM) on Dynatrace — web and mobile frontends. Core Web Vitals, user sessions, page performance, frontend-backend linking, and frontend error analysis — exceptions and stack traces, failed requests (HTTP errors, CORS, timeouts), mobile crashes and ANR, CSP violations, and reported errors (`error.type`). Also Session Replay configuration and masking, and stack trace deobfuscation — uploading, listing, deleting, and pinning symbol files (JavaScript source maps, React Native Metro maps, iOS dSYM, Android ProGuard/R8 mapping files) and diagnosing why stack traces stay obfuscated or minified. Query via `user.events`, `user.sessions`, `user.replays`, and `dt.frontend.*` metrics. Does NOT cover synthetic monitoring (HTTP/browser/network checks), backend service errors, or log errors — those are separate domains.
 license: Apache-2.0
 ---
 
@@ -13,13 +13,14 @@ Targets **RUM on the latest Dynatrace** — do not use RUM Classic data.
 
 ## Data Model
 
-Three data sources, each for a different question:
+Four data sources, each for a different question:
 
 | Source | Use for | Granularity |
 |--------|---------|-------------|
 | `timeseries dt.frontend.*` | Trends, dashboards, alerting | Aggregated metric |
 | `fetch user.events` | Root cause, individual page views / requests / clicks / errors | Per-event |
 | `fetch user.sessions` | Bounce rate, session duration, session-level aggregates | Per-session |
+| `fetch user.replays` | Session Replay recordings (see [references/rum-data-semantics.md](references/rum-data-semantics.md#querying-userreplays)) | Per recorded change |
 
 **Rule of thumb**: start with metrics for the shape of the problem, drill into events for the why. Use sessions when the question is about user journeys, not individual interactions.
 
@@ -42,7 +43,7 @@ Full event model: https://docs.dynatrace.com/docs/semantic-dictionary/model/rum/
 - `frontend.name` — frontend identifier (preferred for all filtering); array on `user.sessions` (session can span multiple frontends). `dt.smartscape.frontend` is the Smartscape entity reference — use it to access entity attributes such as tags or linked services, not for name-based filtering. Avoid querying Smartscape to resolve a name to an entity ID and then joining with `user.events` — always filter on `frontend.name` directly.
 - `dt.rum.user_type` — `real_user`, `synthetic`, `robot`
 - `dt.rum.application.type` — `web` or `mobile`
-- `dt.rum.session.id`, `dt.rum.instance.id`
+- `dt.rum.session.id`, `dt.rum.instance.id` — RUM ids live under `dt.rum.*` (there is no `session.id`); web session ids (`dt.rum.agent.type == "javascript"`) look like `UPPERCASE32-0`, while mobile (`315491200_961-0`) and synthetic (`164112045355`) ids are digits only. See [references/rum-data-semantics.md](references/rum-data-semantics.md) before sampling or filtering by session id
 - `os.name`, `geo.country.iso_code`, `client.isp`
 - `client.ip` — client IP address *(sensitive field — hidden by default; see Field Permissions below)*
 
@@ -122,10 +123,13 @@ Each workflow maps to one or more references. Load the reference when you start 
 | Frontend-backend linking — mechanisms, trace coverage, `frontend.link`, user action → backend spans | [references/frontend-backend-linking.md](references/frontend-backend-linking.md) |
 | CSP violations — security policy enforcement and blocked resources | [references/csp-violations.md](references/csp-violations.md) |
 | Mobile app starts, crashes, ANR, native signals | [references/mobile-monitoring.md](references/mobile-monitoring.md) |
+| Symbol files and deobfuscation — upload/list/delete/pin source maps, dSYM, ProGuard/R8 mappings; why stack traces stay obfuscated | [references/symbol-files.md](references/symbol-files.md) |
 | Request latency, long tasks, JS profiling, geo performance | [references/web-performance-analysis.md](references/web-performance-analysis.md) |
 | Visibility changes — tab switching, background time, engagement quality | [references/visibility-changes.md](references/visibility-changes.md) |
 | Slow page load — backend vs render vs network vs JS triage | [references/slow-page-load-playbook.md](references/slow-page-load-playbook.md) |
 | Diagnosing zero results, anomalies, ambiguous data | [references/troubleshooting.md](references/troubleshooting.md) |
+| RUM data traps — id formats, embedded frontends (frame ≠ tab), session-id scan cost, sampling bias, `user.replays` fields | [references/rum-data-semantics.md](references/rum-data-semantics.md) |
+| Session Replay — per-app enablement, privacy/masking settings, settings audit history, recording vs playback masking | [references/session-replay.md](references/session-replay.md) |
 
 **Error investigations — start from `error.type`** (values: `exception`, `request`, `crash`, `anr`, `csp`, `reported`):
 

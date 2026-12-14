@@ -28,7 +28,7 @@ a mechanism, and it can be wrong. The evidence comes from the expert skills in t
 
 | The request | Start with |
 |---|---|
-| Root cause analysis of one problem | Before You Start, Specific Problem Details, the Routing Table, then Problem-Scoped Checks |
+| Root cause analysis of one problem | Before You Start, Specific Problem Details, the Routing Table, then Problem-Scoped Checks, and [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md): read it with the first lookup of the problem, it stops by itself when the problem has no log anomaly event |
 | Whether one entity is healthy, at a given time or now | Before You Start, then [entity-health-check.md](references/entity-health-check.md) |
 | What is failing right now, which problems come first | Active Problem Triage in [impact-analysis.md](references/impact-analysis.md) |
 | Which problem has the largest impact, the worst or biggest problem | Largest Impact in [impact-analysis.md](references/impact-analysis.md) |
@@ -36,7 +36,7 @@ a mechanism, and it can be wrong. The evidence comes from the expert skills in t
 
 ## Essential Rules
 
-1. **Filter duplicates**: `filter not(dt.davis.is_duplicate)` right after the fetch.
+1. **Filter duplicates**: `filter not(dt.davis.is_duplicate)` right after `fetch dt.davis.problems`. Never on `dt.davis.events`: the field is empty there and the filter removes every row.
 2. **Status is `"ACTIVE"` or `"CLOSED"`**, never `"OPEN"`.
 3. **Always set a time range**; start problem lookups at 7 days, or older when the ID says so
    (see Specific Problem Details), and widen in one step, not several.
@@ -151,7 +151,8 @@ worth crossing for which symptoms, and how to follow the link when Smartscape ha
 |---|---|
 | [topology.md](references/topology.md) | The cause may sit one layer below the root cause entity (see Crossing Layers) |
 | [problem-trending.md](references/problem-trending.md) | Problem frequency over time, recurring problems on a schedule, resolution time trends and P95 durations, creation rates by category |
-| [problem-correlation.md](references/problem-correlation.md) | Correlating problems with logs or other telemetry, new log patterns in the problem window, events that preceded a problem, links to deployment or config changes; load dt-obs-logs and dt-obs-tracing alongside for the log and trace queries |
+| [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md) | Root cause analysis of a problem with a log anomaly event: new, missing or changed log patterns of the affected service or Kubernetes deployment against a baseline, with a link to the Logs app for each |
+| [problem-correlation.md](references/problem-correlation.md) | Correlating problems with logs or other telemetry, events that preceded a problem, links to deployment or config changes; load dt-obs-logs and dt-obs-tracing alongside for the log and trace queries |
 | [problem-merging.md](references/problem-merging.md) | Why alert events were or were not merged into one problem, several problems that look like one incident, whether an event allows merging (`dt.davis.is_merging_allowed`), which event correlation rules grouped the events |
 | [root-cause-patterns.md](references/root-cause-patterns.md) | Ranking the entities that cause problems most often, recurring root causes, blast radius per root cause entity, summaries of causes or categories across many problems |
 | [entity-health-check.md](references/entity-health-check.md) | Whether one entity is healthy at a given time or now, whether an alert on it is new or its daily normal |
@@ -248,7 +249,11 @@ Put the Smartscape IDs from `smartscape.affected_entities` into the `toSmartscap
 the classic IDs from `affected_entity_ids` into the `dt.source_entity` list. Leave out
 `ENVIRONMENT-0000000000000001`. Services and hosts may go into both lists with the same ID;
 any other classic ID wrapped in `toSmartscapeId()` matches nothing (see Two Field Families).
-Feature flags rarely create events; New Log Patterns in [problem-correlation.md](references/problem-correlation.md) finds them.
+Feature flags rarely create events; the log pattern changes of the entity find them (see Log Pattern Changes below).
+
+### Log Pattern Changes
+
+In a root cause analysis, follow [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md) to find the new, missing or changed log patterns of the entity before you report. Load it in the same round as the first lookup of the problem: it starts with one query for the log anomaly event of the problem and stops when there is none.
 
 ### Recurrence
 

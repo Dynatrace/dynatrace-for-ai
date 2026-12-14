@@ -17,6 +17,8 @@ ingested `THREAT_REPORT` events (§ Report-driven correlation, join form).
   - [Domain / URL variant](#domain--url-variant)
   - [MITRE technique variant](#mitre-technique-variant)
 - [Vulnerability hunt rollup (CVEs)](#vulnerability-hunt-rollup-cves)
+- [External scanner findings (same CVEs)](#external-scanner-findings-same-cves)
+- [Vulnerability feed context (same CVEs)](#vulnerability-feed-context-same-cves)
 - [Report-driven correlation (join form)](#report-driven-correlation-join-form)
   - [Report CVEs → vulnerabilities](#report-cves--vulnerabilities)
   - [Report IPs → detections](#report-ips--detections)
@@ -40,6 +42,9 @@ scoping, and the **generic** summarization idioms are owned by **dt-sec-insights
   in this file (§ Detection hunt rollup and § Drill-down).
 - `references/vulnerabilities-dynatrace.md` — RVA snapshot pipeline, CVE filtering,
   and the full-record listing (drill-down).
+- `references/vulnerability-feed.md` — the Dynatrace Library Vulnerability Feed (a lookup table): field model,
+  KEV flag, freshness and the `UNKNOWN_TABULAR_FILE` rule. The hunt's feed lookup is § Vulnerability feed context
+  (same CVEs) below.
 - `references/common-patterns.md` **§15 Default Summarization Recipe** and
   **§17 entity-identifier preservation** — the generic summarize guidance this
   file specializes for the hunt.
@@ -96,9 +101,13 @@ fetch security.events, from:now()-2h
 | summarize by:{object.id, object.name, davis_risk=dt.security.risk.level},
   {
     detectionsNum = countDistinctExact(finding.id),
+    FindingId     = takeAny(finding.id),
     minTime       = takeMin(finding.time.created),
     maxTime       = takeMax(finding.time.created),
     detections    = collectDistinct(finding.title, maxLength:100),
+    providers     = collectDistinct(event.provider, maxLength:20),
+    attack_types  = collectDistinct(finding.type, maxLength:20),
+    risk_score    = toDouble(takeMax(dt.security.risk.score)),
     actor_ips     = arrayRemoveNulls(collectDistinct(actor.ips, expand:true, maxLength:100)),
     actor_fqdns   = arrayRemoveNulls(collectDistinct(actor.fqdns, expand:true, maxLength:100)),
     process_groups     = collectDistinct(dt.process_group.id, maxLength:100),
@@ -173,10 +182,14 @@ fetch security.events, from:now()-2h
 | summarize by:{object.id, object.name, davis_risk=dt.security.risk.level},
   {
     detectionsNum = countDistinctExact(finding.id),
+    FindingId     = takeAny(finding.id),
     minTime       = takeMin(finding.time.created),
     maxTime       = takeMax(finding.time.created),
     matched_observables = arrayRemoveNulls(collectDistinct(`Matched observables`, expand:true, maxLength:100)),
     detections    = collectDistinct(finding.title, maxLength:100),
+    providers     = collectDistinct(event.provider, maxLength:20),
+    attack_types  = collectDistinct(finding.type, maxLength:20),
+    risk_score    = toDouble(takeMax(dt.security.risk.score)),
     actor_ips     = arrayRemoveNulls(collectDistinct(actor.ips, expand:true, maxLength:100)),
     actor_fqdns   = arrayRemoveNulls(collectDistinct(actor.fqdns, expand:true, maxLength:100)),
     process_groups     = collectDistinct(dt.process_group.id, maxLength:100),
@@ -197,11 +210,16 @@ queries and merge by `object.id` outside DQL; do not OR the filters into one que
 
 ### MITRE technique variant
 
-For user-supplied techniques (a report's TTPs, or a pasted list), hunt the Automated Detections rules
-that carry MITRE tags. Only `event.provider == "Dynatrace Automated Detections"` populates
-`threat.attack.*`, so this leg does not see RAP or external detections. Sub-technique IDs
-(`T1059.001`) live in their own array: `threat.attack.technique.ids` never matches them, so the filter
-checks both arrays with the same ID list.
+For user-supplied techniques (a report's TTPs, or a pasted list), hunt every detection that carries
+MITRE tags, from any provider. Dynatrace Automated Detections rules fill `threat.attack.*` when a rule is
+tagged, and so do ingested detections: CrowdStrike carried technique IDs on every detection on three
+tenants (wis70100 18 of 18 in 24 h, demo-live 168 of 168 in 7 d, uan 126 of 126 in 7 d), and `Agentic SIEM
+report rules` on uan. Other providers leave them null (RAP, GuardDuty, Defender for Cloud, Sentinel). Do not
+filter on `event.provider`: the provider restriction that this template once had returned zero rows where a
+CrowdStrike detection matched, and dropping it costs no extra bytes (37.1 MB either way, wis70100, 24 h).
+`providers` in the rollup says who detected each technique. Sub-technique IDs (`T1059.001`) live in their
+own array: `threat.attack.technique.ids` never matches them, so the filter checks both arrays with the same
+ID list.
 
 **Placeholders** (substitute before running; the template is executable afterwards):
 
@@ -215,15 +233,19 @@ checks both arrays with the same ID list.
 
 ```dql-template
 fetch security.events, from:now()-2h
-| filter event.type == "DETECTION_FINDING" AND event.provider == "Dynatrace Automated Detections"
+| filter event.type == "DETECTION_FINDING"
 | filter in(threat.attack.technique.ids, array("<tech1>", "<tech2>"))
       OR in(threat.attack.subtechnique.ids, array("<tech1>", "<tech2>"))
 | summarize by:{object.id, object.name, davis_risk=dt.security.risk.level},
   {
     detectionsNum = countDistinctExact(finding.id),
+    FindingId     = takeAny(finding.id),
     minTime       = takeMin(finding.time.created),
     maxTime       = takeMax(finding.time.created),
     detections    = collectDistinct(finding.title, maxLength:100),
+    providers     = collectDistinct(event.provider, maxLength:20),
+    attack_types  = collectDistinct(finding.type, maxLength:20),
+    risk_score    = toDouble(takeMax(dt.security.risk.score)),
     techniques    = arrayRemoveNulls(collectDistinct(threat.attack.technique.ids, expand:true, maxLength:100)),
     subtechniques = arrayRemoveNulls(collectDistinct(threat.attack.subtechnique.ids, expand:true, maxLength:100)),
     process_groups     = collectDistinct(dt.process_group.id, maxLength:100),
@@ -233,12 +255,13 @@ fetch security.events, from:now()-2h
 | limit 200
 ```
 
-A zero result can mean the tenant has no MITRE-tagged Automated Detections rules rather than no
-activity: say so, and point to the untagged-rules audit in `dt-sec-insights` `detections.md`.
+A zero result can mean the tenant has no MITRE-tagged detections (no tagged Automated Detections rule and no
+external provider that ships ATT&CK) rather than no activity: say so, and point to the untagged-rules audit in
+`dt-sec-insights` `detections.md`.
 
 ## Vulnerability hunt rollup (CVEs)
 
-CVE filtering and the RVA snapshot pipeline (provider scope `event.provider == "Dynatrace"`,
+CVE filtering and the RVA snapshot pipeline (Dynatrace-generated scope `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`,
 three-event-type union, `event.level == "ENTITY"`, per-`{vulnerability.display_id,
 affected_entity.id}` dedup, `OPEN` resolution) are owned by `dt-sec-insights`
 `vulnerabilities-dynatrace.md`. The hunt adds the CVE-list scope
@@ -247,12 +270,12 @@ affected_entity.id}` dedup, `OPEN` resolution) are owned by `dt-sec-insights`
 
 **Two sources, always both.** A CVE hunt queries Dynatrace RVA (this section's rollup) **and** third-party
 scanner findings (§ External scanner findings below) in the same turn. Runtime vulnerabilities may also be
-reported by vendors such as Snyk, Qualys, Tenable or Sonatype, and the RVA scope `event.provider=="Dynatrace"`
+reported by vendors such as Snyk, Qualys, Tenable or Sonatype, and the RVA scope `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`
 does not see them, so an RVA-only run can report a false "not exposed". RVA zero rows is not a clean zero until
 the external rollup has also completed. Report the two sources separately and never add their counts into one
 entity count: the same workload can appear in both.
 
-Scope with `event.provider`, **never** a default `dt.system.bucket` filter: security events land in the
+Scope with `dt.openpipeline.source` (the parenthesized `or isNull` filter for Dynatrace RVA, a positive `filter in(...)` on the ingest sources for external), **never** a default `dt.system.bucket` filter: security events land in the
 default bucket `default_security` (the name varies per tenant), but users can route them to any custom bucket, and a
 wrong bucket silently returns zero rows after scanning ~1 record — a false "no CVE match". Filter by bucket only when the user explicitly names one.
 
@@ -264,9 +287,69 @@ wrong bucket silently returns zero rows after scanning ~1 record — a false "no
 - Window: `from:now()-30m` is deliberate. The RVA state report is a snapshot, so 30m already holds the
   latest state per entity; do not widen it.
 
+**Which model: the finding model is the default.** Dynatrace RVA reports in two models, and the hunt uses the finding
+model (`VULNERABILITY_FINDING`), which every tenant emits. The state-report model (the second template below) is emitted
+only on some tenants: where it is not, it returns **zero rows, which is not a clean result**. Measured on wis70100
+2026-12-01: the state-report join returned 0 rows for CVE-2023-44487 while the finding model held it on 3 entities.
+Use the state-report variant only when the user asks for the Davis runtime assessment or the mute and resolution status
+of a vulnerability, and say which model a figure used.
+
+**RVA on the finding model (the hunt's RVA query).** One row per affected entity and level, CVE list in one `in()`,
+30m snapshot (findings are re-emitted every scan, about every 15 minutes), muted vulnerabilities excluded through the
+state-report lookup (when it matches nothing, every finding counts as not muted; nothing is said about mutes). Field
+semantics: `dt-sec-insights` `vulnerabilities-dynatrace.md` § DT RVA vulnerabilities on the finding model. Validated on
+wis70100 (21.5 MB, 6 entity rows for two CVEs) and live-demo (the lookup matched 2270 of 2270 findings).
+
 ```dql-template
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+| filter in(vulnerability.references.cve, array("<cve1>", "<cve2>"))
+| dedup {finding.id}, sort:{timestamp desc}
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status, davisLevel = vulnerability.risk.level
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| fieldsAdd EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+| summarize {
+    findings          = countDistinctExact(finding.id),
+    FindingId         = takeAny(finding.id),
+    vulnerabilities   = countDistinctExact(vulnerability.id),
+    CVEs              = arrayRemoveNulls(collectDistinct(vulnerability.references.cve, expand:true, maxLength:100)),
+    titles            = collectDistinct(vulnerability.title, maxLength:20),
+    risk_score        = takeMax(dt.security.risk.score),
+    cvss_base_score   = takeMax(vulnerability.cvss.base_score)
+  }, by:{EntityKey, EntityLinkable, EntityName = object.name, EntityType,
+         risk_level = dt.security.risk.level, davis_risk_level = sr.davisLevel}
+| sort findings desc
+| limit 200
+```
+
+- **Risk level.** `davis_risk_level` is the Dynatrace runtime assessment (from the state-report lookup; null on a
+  tenant that emits no state reports). `risk_level` and `risk_score` of the finding mirror CVSS (`risk_score` equals
+  `cvss_base_score`). Both levels are group keys, so each level on a row describes every finding of that row and an
+  entity with findings at several levels appears on several rows: count entities by distinct `EntityKey`, never by
+  rows, and sum `findings` only within one entity. Report `davis_risk_level` as the level when it is present; when it
+  is null, report `risk_level` labelled "CVSS-based, no runtime assessment on this tenant". A CVSS score is never a
+  level of its own.
+- **No fix version here.** The finding model has no remediation field (`vulnerability.remediation.description` is
+  null). A fix version comes only from the feed (`dt-sec-insights` `vulnerability-feed.md` § Fix guidance) when the
+  user asks, never from memory.
+- The entity is the process (or process group instance) the finding names; `EntityKey` is its Smartscape id when
+  `EntityLinkable` is true. When it is false the key fell back to `object.id`, possibly a classic id: write the entity as
+  plain text or resolve it first (`dt-sec-insights` `deep-links.md` § Resolve classic ids before linking).
+
+**State-report variant** (explicit runtime-assessment or mute questions only; zero rows on a tenant without state
+reports is not a clean result):
+
+```dql-template
+fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type, {"VULNERABILITY_STATE_REPORT_EVENT",
                           "VULNERABILITY_STATUS_CHANGE_EVENT",
                           "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -297,10 +380,10 @@ The rollup is keyed on `affected_entity.id` **and** `affected_entity.name`, so e
 for the report's `name (ID)` list (`exposure-scoring.md` § Section 6 entity rendering). Render all
 rows; the 200-row `limit` is the only cap.
 
-**Severity:** report `risk_level` and `risk_score` (`vulnerability.risk.level` / `.score`, the Dynatrace
+**Severity (state-report variant):** report `risk_level` and `risk_score` (`vulnerability.risk.level` / `.score`, the Dynatrace
 contextual assessment) as the entity's risk. `cvss_base_score` is the raw CVSS and is context only: label
 it "CVSS base score", and never derive a level from it (CVSS 7.5 can be a MEDIUM risk with score 4.3).
-Do not take the risk from Dynatrace-provider `VULNERABILITY_FINDING` events: their `dt.security.risk.*`
+Do not take the risk from Dynatrace-generated `VULNERABILITY_FINDING` events: their `dt.security.risk.*`
 mirrors CVSS, not this assessment.
 
 `maxLength:` on every `collect*` call is required to bound row size on high-fanout
@@ -319,8 +402,9 @@ same CVE list.
   one-shot events re-reported on each scan, not a 30m snapshot. "Resolved" is not modeled, so a row means
   "reported by that provider in the window": say so, and do not call it open. Zero rows at 24h is a valid
   no-match for the window; widening follows `timeframe-gating.md`.
-- **Scope:** `filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"`, never a
-  `dt.system.bucket` filter.
+- **Scope:** first filter, own line: `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` (positive filter on the known
+  ingest sources; an integration using another source value is missed: list the values with
+  `summarize count(), by:{dt.openpipeline.source}` and add it), never a `dt.system.bucket` filter.
 - **Guard:** the identity guard `isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id)`,
   not the nine-field SD guard. The nine fields are the contract of the Vulnerabilities app. A hunt looks beyond
   what that app shows, and the full guard drops whole providers that leave one of them null (Amazon ECR leaves
@@ -347,8 +431,8 @@ the RVA-matched ones: a CVE that only a scanner reports still needs this rollup,
 
 ```dql-template
 fetch security.events, from:now()-24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
 | filter in(vulnerability.references.cve, array("<cve1>", "<cve2>"))
 // Identity guard (hunt) - not the nine-field SD guard: Amazon ECR leaves finding.type null
 | filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(vulnerability.id)
@@ -356,6 +440,7 @@ fetch security.events, from:now()-24h
 | dedup {event.provider, product.name, object.id, vulnerability.id, component_name, component_version}, sort:{timestamp desc}
 | summarize {
     findings = count(),
+    FindingId = takeAny(finding.id),
     CVEs = arrayRemoveNulls(collectDistinct(vulnerability.references.cve, expand:true, maxLength:100)),
     titles = collectDistinct(finding.title, maxLength:100),
     components = collectDistinct(component_name, maxLength:100),
@@ -367,6 +452,81 @@ fetch security.events, from:now()-24h
 
 Render the rows as `object.name (object.id)`, grouped by `event.provider`, after the RVA entities and under a
 heading that names the source. The 200-row `limit` is the only cap.
+
+## Vulnerability feed context (same CVEs)
+
+The third query of the CVE step, and the only one that is **context, not exposure**. The Dynatrace Library
+Vulnerability Feed (`/dt/security/vulnerabilities/libraries`, a Grail lookup table read with `load`; model,
+freshness and availability are owned by `dt-sec-insights` `vulnerability-feed.md`) says what the CVE *is* and whether
+it is known to be exploited, which neither the RVA rollup nor the scanner rollup can say. Run it together with the
+other two, with the same CVE list; it needs no window and does not wait for them.
+
+What it adds to the hunt: whether CISA lists the CVE as exploited in the wild (`kev_records` of `feed_records`, with
+the catalog's due date), the feed's own severity, the ecosystems and packages the CVE affects, when it was published
+and when the feed record last changed, and whether a record was withdrawn.
+
+**How to read it (all of these are mandatory):**
+
+- **Context only.** It is not a leg of the evidence combination, it adds no entity, and it never moves the score
+  between bands. A KEV flag means exploitation is known somewhere; it does not mean this environment is exposed. Only
+  the RVA and scanner rollups prove exposure. It may inform the `Threat severity` line of the score rationale
+  (`exposure-scoring.md`) that positions the score inside the band the evidence assigned, and nothing else. A CVE with
+  a KEV flag and zero RVA and scanner matches is still a clean zero.
+- **Never summed.** Do not add feed record counts to RVA entity counts or scanner object counts; they count different
+  things (a CVE has one record per ecosystem, and `kev_records` counts records, not CVEs).
+- **Absence is not "unknown CVE".** A CVE with no row has no record in this feed as of `feed_modified` of the other
+  rows (run no second query to get a date). The feed holds application-library ecosystems only, so an OS CVE
+  legitimately has no record; say that rather than reporting the CVE as unknown to Dynatrace.
+- **Feed severity is not a risk level.** `feed_severities` describes the vulnerability in the abstract. The RVA
+  `vulnerability.risk.level` is the environment's assessment; give both and label each.
+- **Withdrawn.** `withdrawn_records > 0` means the feed retracted or superseded a record: say so, never present it as
+  a current advisory. The lookup deliberately does not filter withdrawn records, as for any identifier lookup in
+  `vulnerability-feed.md`.
+- **Unavailable feed.** `UNKNOWN_TABULAR_FILE` means the feed is not provisioned on this tenant, and a permission
+  error means no Grail file read access (`storage:files:read`). Report the context as INCONCLUSIVE with that reason,
+  run no substitute (not RVA, not a threat report, not general knowledge), and let the other two sources stand. It
+  never turns the CVE step INCONCLUSIVE.
+- **Fix versions only on request.** The hunt volunteers none. When the user asks how a matched CVE is fixed, take the
+  fix version from the RVA state report when this tenant emits it (`vulnerabilities-lifecycle.md` § DT RVA:
+  Fix-Available Filter). The default finding model has no remediation field, so when state reports are unavailable
+  (the state-report lookup matched nothing) the feed's package-specific fix guidance is the supported route
+  (`vulnerability-feed.md` § Fix guidance): name the package and the fixed version it lists, label it "Dynatrace
+  Vulnerability Feed", and say it is not tied to the version the entity runs. A package or CVE with no feed row has
+  no fix guidance to give; never fill it from memory.
+- **Verify the field name.** The KEV flag is `vulnerability.exploit.is_in_cisa_kev` (verified on three tenants,
+  2026-11-10). Never type `in_cisa_kev`; after `FIELD_DOES_NOT_EXIST`, read the field table in
+  `vulnerability-feed.md` and retry once from this template.
+
+**Placeholders:** `<cve1>`, `<cve2>`: the same upper-case CVE identifiers as the RVA template. Put every CVE in both
+`array(...)` clauses of the single query; the first clause is the cheap prefilter that must come before the `expand`
+(an `expand` of the whole table first scans every record). Split lists beyond 50 CVEs into chunks and concatenate the
+rows. In a report-driven hunt the list is the report CVEs, as for the external rollup.
+
+```dql-template
+load "/dt/security/vulnerabilities/libraries"
+| filter iAny(in(vulnerability.cve_ids[], array("<cve1>", "<cve2>")))
+| expand cve = vulnerability.cve_ids
+| filter in(cve, array("<cve1>", "<cve2>"))
+| summarize {
+    feed_records = countDistinctExact(vulnerability.id),
+    feed_ids = collectDistinct(vulnerability.id, maxLength:20),
+    ecosystems = collectDistinct(vulnerability.ecosystem, maxLength:20),
+    feed_severities = arrayRemoveNulls(collectDistinct(vulnerability.severity.normalized, maxLength:10)),
+    packages = arrayRemoveNulls(collectDistinct(vulnerability.package_names, expand:true, maxLength:20)),
+    kev_records = countIf(vulnerability.exploit.is_in_cisa_kev == true),
+    kev_due_date = takeMax(vulnerability.exploit.cisa_kev_due_date),
+    withdrawn_records = countIf(isNotNull(vulnerability.withdrawn)),
+    origin_published = min(toTimestamp(vulnerability.origin_published)),
+    feed_modified = max(toTimestamp(vulnerability.modified))
+  }, by:{cve}
+| sort cve asc
+| limit 200
+```
+
+Render one row per CVE under a heading that names the source ("Threat context: Dynatrace Vulnerability Feed"),
+after the RVA and scanner blocks: KEV status with due date, feed severity, ecosystems, the first 5 packages, published and
+feed-modified dates. `packages` is capped at 20 per CVE with no separate count: show the length as the total only when
+it is below 20, and write "20 or more packages" when it is 20. A CVE the feed has no row for is listed as "no feed record".
 
 ## Report-driven correlation (join form)
 
@@ -414,20 +574,29 @@ fetch security.events, from:now()-24h
 | sort findings desc
 ```
 
-For **Dynatrace RVA** matches, join the RVA 30m snapshot (pipeline owned by `dt-sec-insights`
-`vulnerabilities-dynatrace.md`) to the same report subquery on the CVE. The outer fetch keeps its own
-30m window; the 7d applies only to the report subquery:
+For **Dynatrace RVA** matches, join the RVA finding-model query (the hunt's RVA query above, `VULNERABILITY_FINDING`
+with the muted-exclusion lookup) to the same report subquery on the CVE. The finding model is emitted on every tenant;
+the state-report model is not, so a join built on `VULNERABILITY_STATE_REPORT_EVENT` returns zero on a findings-only
+tenant even when matching RVA findings exist. The outer fetch keeps the 30m RVA window; the 7d applies only to the
+report subquery. The dedup, the lookup and both muted filters run before the `expand`, so a muted finding never reaches
+the join:
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
-| filter in(event.type, {"VULNERABILITY_STATE_REPORT_EVENT",
-                          "VULNERABILITY_STATUS_CHANGE_EVENT",
-                          "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
-| filter event.level == "ENTITY"
-| dedup {vulnerability.display_id, affected_entity.id}, sort:{timestamp desc}
-| filter vulnerability.resolution.status == "OPEN"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
 | filter isNotNull(vulnerability.references.cve)
+| dedup {finding.id}, sort:{timestamp desc}
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| fieldsAdd EntityKey = toString(coalesce(dt.smartscape_source.id, object.id))
 | expand cve = vulnerability.references.cve
 | join [
     fetch security.events, from:now()-7d
@@ -438,15 +607,22 @@ fetch security.events, from:now()-30m
     | summarize {reports = countDistinctExact(threat.report.id), reportNames = collectDistinct(threat.report.name, maxLength:100)}, by: {cve}
   ], on: {cve}, kind: inner, prefix: "tr."
 | summarize {
-    vulnerabilitiesCount = countDistinctExact(vulnerability.id),
-    affectedEntities = countDistinctExact(affected_entity.id),
+    findings = countDistinctExact(finding.id),
+    vulnerabilities = countDistinctExact(vulnerability.id),
+    affectedEntities = countDistinctExact(EntityKey),
     reports = takeMax(tr.reports),
     reportNames = takeAny(tr.reportNames),
-    entityNames = collectDistinct(affected_entity.name, maxLength:100)
+    entityNames = collectDistinct(object.name, maxLength:100)
   }, by: {cve}
 | sort affectedEntities desc
 | limit 200
 ```
+
+Count entities by distinct `EntityKey` (`affectedEntities`), never by `findings`: one entity can carry several findings
+of a CVE. Entity identity, `EntityKey` fallback and the risk-level reading are those of the RVA finding-model query
+above. A state-report join (the second RVA template above) is for explicit runtime-assessment or mute questions only,
+and its zero is not a clean result on a tenant without state reports. Validated on live-demo (6 report-matched CVEs on
+up to 19 entities each).
 
 When either join returns no rows, tell an empty correlation from missing intelligence with this check
 (reports in the window, and how many name a CVE):
@@ -462,7 +638,10 @@ fetch security.events, from:now()-7d
 ```
 
 `reportsWithCves = 0` means there is no CVE intelligence to correlate, not that the environment is
-clean; report it that way.
+clean; report it that way. The check covers the report side only and cannot show that exposure data is missing: the
+RVA join runs on the finding model so that a tenant without state reports still returns its matches. Report the RVA
+and external-scanner results separately; the external join reads a 24h window and a zero there is a no-match for that
+window only.
 
 > **CISA KEV vs `THREAT_REPORT` — they answer different questions.** The Dynatrace Library
 > Vulnerability Feed carries a CISA KEV flag per vulnerability. KEV is **binary**: it tells you
@@ -509,8 +688,7 @@ window") — report it truthfully with the window used.
 ### Report MITRE techniques → detections
 
 Same join shape, keyed on the technique ID: expand `threat.attack.technique.ids` on the report side
-and `threat.attack.technique.ids` on the Automated-Detections side (`event.provider == "Dynatrace
-Automated Detections"`), join `on:{technique}`.
+and on the detection side (any provider that fills it), join `on:{technique}`.
 
 ## Correlation join keys (feed scoring + contextualization)
 
@@ -565,6 +743,34 @@ the window used; apply the widening rule in § Default Timeframe and Widening.
 
 - Vulnerabilities → `vulnerabilities-dynatrace.md` raw state-report listing
   (`| fieldsKeep timestamp, "affected_entity*", "related_entities*", ... `).
+
+## Links and Notebooks in a hunt report
+
+When the reply lists entities or findings, the report carries links, copied and never built
+(`dt-sec-insights` `deep-links.md`). Which columns hold what the links need:
+
+| Leg | Entity ids (Smartscape) | Finding id | Finding category |
+|---|---|---|---|
+| Dynatrace RVA (finding model) | `EntityKey` where `EntityLinkable` is true | `FindingId` | `vulnerabilities` |
+| Third-party scanner findings | none usable (the object is the scanner's asset: plain text) | `FindingId` | `vulnerabilities` |
+| Detections (IP, domain/URL, technique) | the values of `smartscape_sources` | `FindingId` | `detections` |
+| Logs and spans | `smartscape_sources`, `smartscape_containers` (logs), `smartscape_services` (spans) | none (logs and spans are not findings) | none |
+
+`FindingId` is one sample finding of the row (`takeAny(finding.id)`), enough to open the finding in its app.
+Each finding record also carries `window`, the duration of the `from:now()-<window>` of the leg that returned the finding
+(`30m` for the RVA snapshot, `24h` for third-party scanners, the window actually used for detections: `2h`, `24h`, `7d`),
+so the app opens on a timeframe that contains it (`deep-links.md` § Link builder for ids a query returned).
+A hunt finding link is an app route (the legs return `FindingId`, not the `EventId` and `EventTs` the finding intents need), and an
+app route does not open from an Assist chat. The builder therefore returns a finding link only with an environment URL
+(`<has-environment-url>` is `true`); without one every finding `Path` is `null` and the finding titles stay plain text.
+Entity links are intent routes and do not depend on it.
+After the legs, one `execute-dql` call builds every entity and finding link when something matched
+(`deep-links.md` § Link builder for ids a query returned), and one Notebook call per query whose figures the reply states
+builds that query's Notebook link (§ Notebook link encoder), all in the same turn. **The Notebook links are the evidence
+behind the answer, so they do not depend on a match:** a leg that returned no rows (a clean zero) gets its link too, so the
+reader can re-run the search that found nothing, and so do the threat-reports query that supplied the hunted indicators and
+the feed lookup whose figures the reply states. A query that failed (inconclusive) has no link. An id of a type without a
+verified path stays plain text.
 
 ## Default Timeframe and Widening
 

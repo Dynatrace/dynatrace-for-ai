@@ -55,8 +55,8 @@ evidence sets and an AI threat-exposure score (0–100%).
    `matchesPhrase`/`contains` string and any search term derived from the CVE (exploit payloads such as
    `${jndi:`, product or package names, aliases such as "log4shell"): an unindexed phrase scan over all logs
    returns noise, bills for the bytes scanned, and a zero proves nothing about exposure. For supplied CVE IoCs the
-   hunt is exactly the two queries of `hunt-security-events.md` § Vulnerability hunt rollup (RVA + third-party
-   scanner findings) and no log/span query; the report-driven join form is a separate route (see the routing table).
+   hunt is exactly the two exposure queries of `hunt-security-events.md` § Vulnerability hunt rollup (RVA + third-party
+   scanner findings) plus the one feed-context lookup (§ Vulnerability feed context) and no log/span query; the report-driven join form is a separate route (see the routing table).
 7. **Emails and file hashes have no span home** — logs only (`hunt-logs.md`).
 8. **Dotted hostnames fold into Domains** — there is no `threat.observables.hosts` field.
    FQDN IoCs belong in the Domains array. A dotless non-hex token that fits no IoC type is
@@ -177,6 +177,12 @@ whether or not the three legs above apply (a CVE-only hunt runs just this step).
 never sees, so RVA alone cannot support "not exposed". Report the sources separately, never merge their counts,
 and treat a CVE clean zero as valid only when both completed.
 
+The step also runs **one threat-context lookup** in the Dynatrace Library Vulnerability Feed (§ Vulnerability feed
+context): CISA KEV status, feed severity, affected packages and record freshness for the hunted CVEs. It is context,
+not exposure: it is not a source of the clean-zero rule above, never adds to the evidence combination or the
+counts, and an unavailable feed (`UNKNOWN_TABULAR_FILE`) is reported as INCONCLUSIVE context without affecting the
+other two sources.
+
 **Rules:**
 
 - When the three legs apply, do not proceed to `exposure-scoring.md` until all three legs
@@ -219,6 +225,7 @@ and treat a CVE clean zero as valid only when both completed.
 | Timeframe too short / should I widen the search window? | `timeframe-gating.md` |
 | Secondary IPs in evidence (X-Forwarded-For, proxy headers, structured fields) | `secondary-observable-extraction.md` |
 | CVEs from this report — am I vulnerable? | `hunt-security-events.md` § Vulnerability hunt rollup **and** § External scanner findings (always both) |
+| CVEs from this report — is it exploited in the wild, what does it affect (threat context)? | `hunt-security-events.md` § Vulnerability feed context (run with the two above; context only, never exposure) |
 | IPs from this report — any detections? | `hunt-security-events.md` § Detection hunt rollup |
 | Domains/URLs from this report — any detections? | `hunt-security-events.md` § Detection hunt rollup |
 | MITRE techniques from this report — any detections? | `hunt-security-events.md` § MITRE technique variant (parent + all sub-techniques → **dt-sec-insights** `detections.md` technique filter) |

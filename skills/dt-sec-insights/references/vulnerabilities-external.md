@@ -15,6 +15,7 @@ Runtime Vulnerability Analytics (RVA) see [vulnerabilities-dynatrace.md](vulnera
 - [Rankings (components, container images, code artifacts)](#rankings-components-container-images-code-artifacts) (moved to `vulnerabilities-rankings.md`)
 - [Verify external findings against RVA](#verify-external-findings-against-rva)
 - [Critical external vulnerabilities newly reported in the last 7d](#critical-external-vulnerabilities-newly-reported-in-the-last-7d-not-in-the-prior-7d)
+  - [Report rows: external vulnerabilities](#report-rows-external-vulnerabilities)
 - [Cross-provider vulnerability view](#cross-provider-vulnerability-view)
 - [Mapping external findings to runtime entities](#mapping-external-findings-to-runtime-entities)
 
@@ -50,15 +51,23 @@ already a discrete finding. Dedup is still useful when the same finding is re-in
 
 ```dql
 fetch security.events
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
 ```
+
+External means a positive filter on the known ingest sources (`/platform/ingest/v1/security.events`, `data_extraction`),
+which also prunes the scan (24h of external vulnerabilities: 49 MB instead of 1.5 GB). Never `!=` or `filterOut` the
+built-in source for external data. Events with no `dt.openpipeline.source` (Runecast Analyzer on one tenant) count as
+Dynatrace events, not external. An integration that ingests through another source value is missed: list the values with
+`summarize count(), by:{dt.openpipeline.source}` and add the new one to the `in(...)` list. Scope a named vendor with
+`product.vendor` / `event.provider`.
 
 **Vulnerabilities-app compatibility check** (validates all SD-required fields are
 present):
 
 ```dql
 fetch security.events
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
 | filter isNotNull(event.id)
      and isNotNull(event.provider)
@@ -78,8 +87,8 @@ One row per vulnerability (`vulnerability.id`), carrying its risk level, finding
 
 ```dql
 fetch security.events
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type=="VULNERABILITY_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
 | filterOut isNull(finding.id) OR isNull(object.id) OR isNull(vulnerability.id)
 | fieldsAdd component_name = coalesce(software_component.name, component.name),
             component_version = component.version
@@ -105,8 +114,8 @@ Placeholders: `${objectName}` — case-insensitive fragment of `object.name`, fo
 
 ```dql-template
 fetch security.events, from:now()-24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
 // SD-isNotNull guard — mandatory, keep all nine fields (never trim to a subset)
 | filter isNotNull(event.id) AND isNotNull(event.provider) AND isNotNull(finding.type)
      AND isNotNull(finding.id) AND isNotNull(finding.time.created) AND isNotNull(finding.title)
@@ -142,19 +151,19 @@ RVA counts and rankings stay in [vulnerabilities-dynatrace.md](vulnerabilities-d
 ## Critical external vulnerabilities newly reported in the last 7d (not in the prior 7d)
 
 "What's genuinely new this week?" — take this period's critical external findings and anti-join
-(outer join + `isNull(right…)`) against the prior 7-day period, deduped per `{object.id, vulnerability.id}`:
+(left outer join + `isNull(right…)`) against the prior 7-day period, deduped per `{object.id, vulnerability.id}`:
 
 ```dql
 // This period's critical external findings
 fetch security.events, from:-7d, to:now()
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING" AND dt.security.risk.level == "CRITICAL"
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
 | dedup {object.id, vulnerability.id}
 // Anti-join the previous 7-day window
-| join kind:outer, on:{object.id, vulnerability.id}, [
+| join kind:leftOuter, on:{object.id, vulnerability.id}, [
     fetch security.events, from:-14d, to:-7d
+    | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
     | filter event.type == "VULNERABILITY_FINDING" AND dt.security.risk.level == "CRITICAL"
-    | filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
     | dedup {object.id, vulnerability.id}
     | fields object.id, vulnerability.id
   ]
@@ -176,6 +185,50 @@ image in a repository that already had the CVE. The level is vendor-reported, so
 carry score 0 (for example ECR "Platform End Of Life"); call those out instead of dropping them. The
 14-day scan is heavy (about 77 GB on a busy tenant): narrow the window or the provider when asked for
 less.
+
+**Join kind and scan awareness.** The anti-join uses `kind:leftOuter`: `kind:outer` is a full outer join and adds
+baseline-only rows, which the `isNull(right…)` filter hides here but a summary placed before it would count. Unlike the
+Dynatrace RVA recipe ([vulnerabilities-dynatrace.md § Net new in a period](vulnerabilities-dynatrace.md#net-new-in-a-period-scan-aware-anti-join)),
+this anti-join does not check that the object was reported in the previous period at all, so an object a scanner did not
+report then looks new; say so beside a "new" figure when it matters.
+
+### Report rows: external vulnerabilities
+
+Building blocks for a report: one row per external `VULNERABILITY_FINDING` in the common row shape of
+[SKILL.md § Report rows](../SKILL.md#report-rows-building-blocks-for-reports) (`Origin`, `Provider`, `Risk`, `Item`, `Title`,
+`finding.id`, `EventId`, `EventTs`, `EntityKey`, `EntityName`, `EntityType`, plus `FindingLinkable`); `Provider` is `event.provider`.
+`FindingLinkable` is true when the finding carries every field the Vulnerabilities app requires (the compatibility check below, minus the risk level the rows already filter on); a finding that misses one (for example Amazon ECR rows with a null `finding.type`) stays in every count but the ranked tail takes its sample finding, and so its link, only from linkable rows. The tail takes it through the guarded `takeFirst(if(FindingLinkable == false, null, else: ...))` form given in the [ranked summary tail](common-patterns.md#ranked-summary-tail); no other row block carries the field. Substitute `<risk-levels>` and
+`<period>`; change nothing else. Compose them with the [ranked summary tail](common-patterns.md#ranked-summary-tail) as its own query (one per origin; the native rows of
+[vulnerabilities-dynatrace.md](vulnerabilities-dynatrace.md#report-rows-native-vulnerabilities) are another query, no `append`).
+
+**New in `<period>`**: findings whose `finding.time.created` lies within `<period>` (the created-time reading for external
+findings; unlike Dynatrace findings, whose `finding.time.created` is a re-emission time). For "reported this period and not in
+the previous one" use the anti-join above.
+
+```dql-template
+fetch security.events, from:now()-<period>
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
+| filter event.type == "VULNERABILITY_FINDING"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| filter toTimestamp(finding.time.created) > now() - <period>
+| fieldsAdd Origin = "external", Provider = event.provider, Risk = dt.security.risk.level, Item = coalesce(vulnerability.id, finding.title), Title = coalesce(vulnerability.title, finding.title), EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), FindingLinkable = isNotNull(event.id) and isNotNull(event.provider) and isNotNull(finding.type) and isNotNull(dt.security.risk.score) and isNotNull(finding.id) and isNotNull(finding.title) and isNotNull(object.id) and isNotNull(object.type) and isNotNull(finding.time.created), EntityName = coalesce(object.name, object.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType, FindingLinkable
+```
+
+**Current**: external findings of the last `24h`, deduplicated by `finding.id`. Both recipes keep the latest row of each finding
+first and filter the risk level (and the created time) after it, so a finding that a scanner later downgraded is judged by its
+latest level, not by an older CRITICAL row.
+
+```dql-template
+fetch security.events, from:now()-24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
+| filter event.type == "VULNERABILITY_FINDING"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| fieldsAdd Origin = "external", Provider = event.provider, Risk = dt.security.risk.level, Item = coalesce(vulnerability.id, finding.title), Title = coalesce(vulnerability.title, finding.title), EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), FindingLinkable = isNotNull(event.id) and isNotNull(event.provider) and isNotNull(finding.type) and isNotNull(dt.security.risk.score) and isNotNull(finding.id) and isNotNull(finding.title) and isNotNull(object.id) and isNotNull(object.type) and isNotNull(finding.time.created), EntityName = coalesce(object.name, object.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType, FindingLinkable
+```
 
 ## Cross-provider vulnerability view
 

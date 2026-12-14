@@ -25,6 +25,7 @@ Before working on specific tasks, load the relevant reference:
 | Conditional logic (`if/else` chains), `coalesce`, string/date helpers         | [references/useful-expressions.md](references/useful-expressions.md)                         |
 | `in` operator (subquery), full `@` time alignment unit table                  | [references/operators.md](references/operators.md)                                           |
 | `matchesValue`, `matchesPhrase`, `matchesPattern`, `in()` — string pattern matching, regex, array matching, wildcards, case sensitivity | [references/string-matching.md](references/string-matching.md)                               |
+| Silent traps — empty or partial results with no error: aggregations, `timeseries` with `by:`/`filter:`/`countDistinct`, scan limits, `metric.series`, expression limit | [references/known-traps.md](references/known-traps.md) |
 
 ______________________________________________________________________
 
@@ -103,6 +104,12 @@ ______________________________________________________________________
 | `by: {dt.entity.host}` or `dt.entity.*` | `by: {dt.smartscape.host}` or `dt.smartscape.*` | `dt.entity.*` is **deprecated** — always use `dt.smartscape.*` in new queries. |
 | `fieldsAdd n = entityName(dt.entity.service)` | `fieldsAdd n = getNodeName(dt.smartscape.service)` | `entityName()` is **not available on every tenant** — where it is absent it fails with ``UNKNOWN_FUNCTION: There's no function `entityName` ``. It also rejects `dt.smartscape.*` fields with `INVALID_ENTITY_TYPE`. `getNodeName()` resolves **both** `dt.entity.*` and `dt.smartscape.*` and is present on tenants where `entityName()` is not, so prefer it unconditionally — paired here with the non-deprecated `dt.smartscape.*` field. |
 | `getNodeName(id)` / `entityName(id)` on a bare ID field | `getNodeName(dt.smartscape.host)` | Both functions derive the entity **type from the field name**, not from the value — so a generic field such as `id` cannot resolve even when it holds a valid `HOST-…` ID. **`getNodeName(id)` silently returns `null`**; `entityName(id)` raises `INVALID_ENTITY_TYPE` where the function exists at all (on a tenant without it you get `UNKNOWN_FUNCTION` first). Always pass the typed `dt.*` field itself. |
+| `extract(s, <regex>)`, `replace(s, "-", "_")`, `parseJsonArray(s)` | `parse s, "LD 'id=' LD:x ' '"`, `replaceString(s, "-", "_")` (or `replacePattern` with a DPL pattern), `parse s, "JSON_ARRAY:x"` | None of these functions exist (`UNKNOWN_FUNCTION`). Extraction and JSON unpacking go through the `parse` command with DPL matchers (`LD`, `JSON`, `JSON_ARRAY`). A DPL pattern matches from the **start** of the string, so begin with `LD` to skip the text before the anchor; without it, `parse` silently returns null. |
+| `record(*)`, `fieldsAdd *`, `by: {*}`, `fieldsKeys` | name the fields explicitly; discover them with `describe <table>` | `*` is a `PARSE_ERROR` ("`*` isn't allowed here") in expressions, `fieldsAdd`, and `by:`; `fieldsKeys` is not a command. Only `fieldsKeep`/`fieldsRemove` take quoted wildcard patterns such as `fieldsKeep "*error*"` — in `fields`, `"*error*"` is just a string literal. |
+| `filter trace.id == "4bf9…"` or `in(trace.id, {"4bf9…"})` | `filter trace.id == toUid("4bf9…")` | `trace.id` is a `uid`, not a string. Comparing with a string returns **zero rows** without an error — only notifications: an INFO `EQUALITY_COMPARISON_OF_INCOMPATIBLE_TYPES` and `QUERY_ALWAYS_EMPTY_FILTER` for `==`, a type warning for `in()`. Convert the literal with `toUid()`. On `user.events`, `id`, `span.id`, `trace.id` and `browser.tab.instance_id` are `uid`, while `dt.rum.session.id` and `dt.rum.instance.id` are strings. |
+| `from: now()-3h50m` / `from: -3h50m` | `from: now()-230m` or `from: now()-3h-50m` | A duration literal has a single unit — compound durations fail with "A duration like `50m` isn't allowed here". Convert to one unit or chain the subtractions. |
+
+For traps that fail **silently** (empty, collapsed, or partial results) — constants and aggregations in `summarize`/`fieldsAdd`, `timeseries` `by:` and null-dimension filters, `countDistinct` on metrics, scan limits, the 10-day `metric.series` window, and the 1,000-expression limit — see [references/known-traps.md](references/known-traps.md).
 
 ______________________________________________________________________
 
@@ -448,4 +455,5 @@ ______________________________________________________________________
 - **[references/smartscape-topology-navigation.md](references/smartscape-topology-navigation.md)** — Smartscape topology navigation syntax and patterns
 - **[references/optimization.md](references/optimization.md)** — DQL query optimization: making queries faster, more efficient, and cheaper to run (lower consumption / scanned data per execution) — filter placement, bucket filters, time ranges, field selection, sampling, cardinality, and performance best practices
 - **[references/operators.md](references/operators.md)** — `in` operator (subquery syntax) and full `@` time alignment unit reference
-- **[references/discovery.md](references/discovery.md)** - Discovering data  
+- **[references/discovery.md](references/discovery.md)** - Discovering data
+- **[references/known-traps.md](references/known-traps.md)** — Known DQL and Grail traps that fail silently: aggregation and array access, `timeseries` splits and null-dimension filters, scan limits and other silent truncation  

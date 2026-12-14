@@ -1,0 +1,26 @@
+build/
+.idea/
+.venv
+
+# VS Code
+.vscode/*
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+.history/
+*.vsix
+
+# Dynatrace Extensions builds & configs
+dist
+config
+logs
+
+helpers/
+
+*.egg-info
+
+# Signing keys and certificates: never commit
+secrets/
+*.pem
+*.key

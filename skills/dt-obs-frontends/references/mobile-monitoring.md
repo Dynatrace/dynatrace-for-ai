@@ -313,7 +313,7 @@ fetch user.events, from: now() - 2h
 | limit 50
 ```
 
-**Use Case:** Debug specific crash with full context.
+**Use Case:** Debug specific crash with full context. If frames show obfuscated names or raw addresses, the ProGuard/R8 mapping or dSYM for that build is missing or mis-keyed — see [symbol-files.md](symbol-files.md#diagnosing-stack-traces-that-are-still-obfuscated).
 
 ### Native Crash Signals
 

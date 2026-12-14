@@ -1,9 +1,10 @@
 # Dynatrace Vulnerabilities — `security.events`
 
-Dynatrace-generated vulnerability data: **Runtime Vulnerability Analytics (RVA) state
-reports** (the canonical snapshot pipeline below) and **Dynatrace-generated
-`VULNERABILITY_FINDING` events** (§ AI-workload vulnerabilities — findings scoped to AI
-workloads). For **external** SCA / SAST / image-scanner findings see
+Dynatrace-generated vulnerability data: **Dynatrace-generated `VULNERABILITY_FINDING` events**
+(the primary route for counts, top and new in a report, muted vulnerabilities excluded:
+[§ finding model](#dt-rva-vulnerabilities-on-the-finding-model)) and **Runtime Vulnerability Analytics (RVA)
+state reports** (the snapshot pipeline below, **only for questions that explicitly ask about mute status, resolution status
+or the Davis runtime assessment**, and for one known entity). For **external** SCA / SAST / image-scanner findings see
 [vulnerabilities-external.md](vulnerabilities-external.md).
 
 > **Cross-references:** field reference → [data-model.md](data-model.md) ·
@@ -11,7 +12,13 @@ workloads). For **external** SCA / SAST / image-scanner findings see
 > time-window rules → [common-patterns.md](common-patterns.md) · KPIs, top-N
 > tables, trend charts → [dashboard-patterns.md](dashboard-patterns.md).
 
-> **Snapshot vs. history.** DT RVA queries start with a **30-minute fixed window**
+> **State reports are the exception route.** Counts, top lists and new vulnerabilities for a report use the
+> [finding model](#dt-rva-vulnerabilities-on-the-finding-model) with muted vulnerabilities excluded. Use the state-report
+> steps below only when the question explicitly asks about **mute status, resolution status or the Davis runtime
+> assessment** (function in use, exposure, exploit, data assets), or is scoped to one known entity. A tenant may emit no
+> state reports at all: zero rows from these steps there is not a clean result.
+>
+> **Snapshot vs. history.** DT RVA state-report queries start with a **30-minute fixed window**
 > (`from:now()-30m`). State reports usually emit every ~15 min; the 30m window
 > captures the latest cycle when ingestion is healthy. This is a snapshot window,
 > not history. If the 30m snapshot is empty or clearly stale, use the controlled
@@ -52,7 +59,8 @@ workloads). For **external** SCA / SAST / image-scanner findings see
 ## Contents
 
 - [Routing: DT RVA vs External](#routing-dt-rva-vs-external)
-- [Full Snapshot Queries — Steps 1–4 Canonical Pipeline](#dt-rva-full-snapshot-queries)
+- [DT RVA vulnerabilities on the finding model](#dt-rva-vulnerabilities-on-the-finding-model): counts, top, net new; [muted vulnerabilities excluded](#muted-vulnerabilities-the-state-report-lookup)
+- [Full Snapshot Queries — Steps 1–4 Canonical Pipeline](#dt-rva-full-snapshot-queries) (state reports: mute / resolution / runtime assessment)
 - [Mute-Status-Separated Count](#mute-status-separated-count-canonical-reporting)
 - [Runtime Assessment Workflows](#dt-rva-runtime-assessment-workflows)
 - [Entity Scoping Workflows](#dt-rva-entity-scoping-workflows) (routing: rankings → [vulnerabilities-rankings.md](vulnerabilities-rankings.md); one entity → [One known entity](#one-known-entity--step-2-scope))
@@ -65,10 +73,11 @@ workloads). For **external** SCA / SAST / image-scanner findings see
 
 ## Routing: DT RVA vs External
 
-| Source | `event.type` filter | Provider filter |
+| Source | `event.type` filter | `dt.openpipeline.source` filter (first filter, own line; source-less events are Dynatrace) |
 |---|---|---|
-| Dynatrace RVA | `in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT","VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})` | `event.provider=="Dynatrace"` AND `event.level=="ENTITY"` |
-| External providers | `event.type == "VULNERABILITY_FINDING"` | `filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"` |
+| Dynatrace RVA state reports: **only** explicit mute / resolution status / Davis runtime assessment questions (and the mute lookup of the finding model) | `in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT","VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})` | `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` AND `event.level=="ENTITY"` (`"VULNERABILITY"` for the mute lookup) |
+| External providers | `event.type == "VULNERABILITY_FINDING"` | positive `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})`; never `!=`/`filterOut` of the built-in source; add other ingest values found with `summarize count(), by:{dt.openpipeline.source}` |
+| **Dynatrace RVA for counts, top and new (primary)**, any tenant | `event.type == "VULNERABILITY_FINDING"` | `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` AND `product.name=="Runtime Vulnerability Analytics"`, plus the mute lookup — see [DT RVA vulnerabilities on the finding model](#dt-rva-vulnerabilities-on-the-finding-model) |
 
 Lifecycle (new / resolved / open-duration / MTTR), trends over time, CLV drill-down, tracking links, mute audit, fix-available, vulnerable functions and per-entity-type breakdown live in [vulnerabilities-lifecycle.md](vulnerabilities-lifecycle.md); those queries reuse Steps 1–3 below.
 
@@ -80,9 +89,15 @@ reports. Each carries different fields and is detected by a different scanner.
 | Stack | Source | Notes |
 |---|---|---|
 | `CODE_LIBRARY` | OSS / Maven / NPM / PyPI / Go modules etc. | Most common third-party CVE class. Carries `affected_entity.vulnerable_component.*`. Dynatrace runtime assessments fully populated. |
-| `SOFTWARE` | Runtime / OS packages (RPM, DEB, runtime binaries) | Component matched on host packages or runtime. Dynatrace runtime assessments populated. |
+| `SOFTWARE` | Runtime / OS packages (RPM, DEB, runtime binaries, e.g. Node.js or Python interpreters) | Component matched on host packages or runtime. `external_id` is a `CVE-…` (never `DTV-…`). Exposure and exploit status are populated; **`vulnerable_function_status` is `NOT_AVAILABLE` on every finding** (the UI shows "Not available"), so "0 in use" means "not assessed", not "not in use". |
 | `CODE` | OneAgent IAST / Attack | **Code-level vulnerability (CLV)**. DSS always **10.0**. Carries `vulnerability.code_location.name`. `vulnerable_function.status` and `exposure.status` are not the relevant signals — entry-point and data-flow proof carry the assessment. Java 8+, .NET, Go only. |
 | `CONTAINER_ORCHESTRATION` | Kubernetes / container info | Image- or orchestration-level findings. |
+
+**No finding is not proof of absence.** No open `CODE_LIBRARY` finding for a CVE means RVA has no open
+library finding for it; an open `SOFTWARE` finding for the same CVE can still exist. It does not mean the package is absent: a fixed version, or a process RVA does not
+monitor, also produces no finding. Say "Dynatrace RVA reports no open library finding for CVE-X", and
+never "you do not run package X". A `SOFTWARE` finding for the same CVE (a runtime binary such as
+Node.js) does not answer the library question either way.
 
 **Filter examples:**
 
@@ -94,6 +109,296 @@ reports. Each carries different fields and is detected by a different scanner.
 ```
 
 "Third-party library" means `CODE_LIBRARY` only; add `SOFTWARE` only when the user asks for runtime / OS packages too.
+
+**Map the user's words to a stack before writing the filter.** "Hosts or processes" is a *scope*, not a stack. Never answer a library question with the `+ runtime/OS packages` filter above.
+
+| User says | Stack filter |
+|---|---|
+| "code library", "third-party library", "dependency", "package", "library CVE", "log4j" | `CODE_LIBRARY` only |
+| "OS package", "runtime", "interpreter", "Node.js / Python / JVM version", "host packages" | `SOFTWARE` only |
+| "code-level", "injection in my code", "CLV" | `CODE` only |
+| Unqualified: "any CVEs", "vulnerabilities on my hosts or processes" | All stacks, **grouped `by:{vulnerability.stack}`** and reported per stack |
+
+When both `CODE_LIBRARY` and `SOFTWARE` rows are returned, never describe the combined total as "library CVEs". Report each stack on its own line, and say that function-in-use is not assessed for `SOFTWARE`.
+
+**Exploit vs KEV.** `vulnerability.davis_assessment.exploit_status` ("a public exploit is available") is the only exploit signal on `security.events`; RVA events carry no CISA KEV field. For any KEV question — including "is CVE-X exploited in the wild" about a finding — use [vulnerability-feed.md § KEV in your environment](vulnerability-feed.md#kev-in-your-environment), which joins on the CVE and also covers `SOFTWARE` findings whose CVE has a library record. `exploit_status == "NOT_AVAILABLE"` does not mean "not in KEV". In a table, give KEV its own "In CISA KEV" column next to the exploit status, even when the user named the columns.
+
+---
+
+## DT RVA vulnerabilities on the finding model
+
+Dynatrace RVA reports `VULNERABILITY_FINDING` (the native source filter plus `product.name == "Runtime Vulnerability Analytics"`;
+code-level scans carry `event.provider == "OneAgent"` and the same native filter). This is the route for **counts, top
+lists and new vulnerabilities in a report**, with muted vulnerabilities excluded ([below](#muted-vulnerabilities-the-state-report-lookup)).
+The state-report steps further down are for questions that **explicitly ask about mute status, resolution status or the
+Davis runtime assessment**: on a tenant that emits no state reports (one dev tenant stopped on 2026-11-11) they return
+**zero rows, which is not a clean result**. Security problems (`SECURITY_PROBLEM_CHANGE`) are not generally available:
+never use them.
+
+> **The two models are not interchangeable, never mix or compare their numbers.** Measured on one tenant in the same
+> 30 minutes: CRITICAL was 32 vulnerabilities in state reports and 77 in findings. They differ in the vulnerability id
+> (a numeric `vulnerability.id` with an `S-…` `vulnerability.display_id` in state reports, `DTV-…` or a hex id in
+> findings), in the entity grain (process group in state reports, process group instance or process in findings) and in
+> the risk assessment (state reports carry the Davis runtime assessment, including `NONE` when unassessed). Say which
+> model a figure used.
+
+**What a finding is.**
+
+- One event per vulnerability and entity, **re-emitted on every scan (about every 15 minutes)** with the same
+  `finding.id`. `finding.time.created` is the emission time of that scan, never a first-seen time: do not use it for
+  "new" on Dynatrace findings (native "new" is the scan-aware anti-join below). External findings are different: their
+  `finding.time.created` filter is the rule ([vulnerabilities-external.md](vulnerabilities-external.md)).
+- **Open means present in the latest `30m`** (the RVA snapshot window), deduplicated by `finding.id`. Findings carry no
+  resolution status and no first-seen field; mute status comes from the state-report lookup below.
+- `VULNERABILITY_SCAN` carries one event per **scanned object** (`object.id`, `scan.time.completed`): it says which
+  entities were assessed in a window.
+- Fields: `vulnerability.id`, `vulnerability.title`, `dt.security.risk.level` (equals `vulnerability.risk.level`),
+  `dt.security.risk.score`, `object.id` / `object.name` / `object.type`, and the Smartscape source
+  `dt.smartscape_source.id` / `.type` ([data-model.md](data-model.md)); `dt.smartscape_source.id` is a `smartscape_id`
+  type: `toString()` it before `startsWith()` or any string function.
+
+**Placeholders.** `<risk-levels>`: quoted levels, for example `"CRITICAL","HIGH"` (drop the filter line for all levels).
+`<period>`: the look-back as a duration, for example `7d` or `24h`.
+
+### Muted vulnerabilities: the state-report lookup
+
+Mute status comes from the vulnerability-level state reports (`event.level == "VULNERABILITY"`), which carry
+`vulnerability.mute.status`. Join them to the findings with the id the two models share: **state report
+`vulnerability.external_id` (`DTV-…`) = finding `vulnerability.id`**. Insert this block right after the
+`dedup {finding.id}` line of a recipe; the second filter line is the lookup's, the first is the finding's own field:
+
+```dql-snippet
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+```
+
+- **When the lookup matches nothing, every finding counts as not muted** and the report says nothing about mutes: no
+  note, no extra column.
+- **Background, not a rule.** The finding's own `vulnerability.mute.status` is documented and is filtered null-safe (the
+  first filter line), but it was unset on all four tenants checked: live-demo 0 of 19,830 findings, dev-demo
+  0 of 14,937 (although 18 vulnerabilities were muted in the state reports), uan9847d 0 of 4,025, wis70100 0. The lookup
+  is therefore what excludes muted vulnerabilities today. Live demo: 630 of 633 finding vulnerabilities matched a state
+  report and 39 were muted (CRITICAL: 14 of 79); wis70100 emits findings only, no state reports, so nothing matches there.
+- **Entity-level mutes are not applied:** state reports are process-group grain, findings process or
+  process-group-instance grain.
+
+### Snapshot counts by risk level
+
+```dql-template
+fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| summarize { Findings = count(), Vulnerabilities = countDistinctExact(vulnerability.id), AffectedEntities = countDistinctExact(object.id) }, by:{dt.security.risk.level}
+| sort dt.security.risk.level asc
+```
+
+### Top vulnerabilities (snapshot)
+
+One row per vulnerability, with how many entities it affects and up to five of them. `finding.id` is the id of one
+of its findings, for the link ([deep-links.md](deep-links.md)); the `sort` before the `summarize` makes it the one with the highest
+score. The `dedup` on `{vulnerability.id, object.id}` keeps one row per vulnerability and object (the highest score): several component versions
+on one object have several `finding.id` values, and without it one object can fill several of the five `TopEntities` slots (on live-demo, 7 of 354
+vulnerabilities repeated an object in their top 5, 12 slots in all; none after the `dedup`); `AffectedEntities` is unchanged. `TopEntities` holds the five highest-scoring entities of the vulnerability as records `{score, name, id}`: `collectArray`
+gathers every entity and `arraySort` ranks them afterwards (descending on `score`, an exact tie by `name`, then `id`), so the
+ranking does not depend on the order `collectArray` returns and an id is always in the record of its own name. Keep `score`
+first in the `record(...)`.
+
+```dql-template
+fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| dedup {vulnerability.id, object.id}, sort:{dt.security.risk.score desc}
+| sort dt.security.risk.score desc
+| summarize {
+    finding.id = takeFirst(finding.id),
+    vulnerability.title = takeFirst(vulnerability.title),
+    dt.security.risk.level = takeFirst(dt.security.risk.level),
+    dt.security.risk.score = takeMax(dt.security.risk.score),
+    AffectedEntities = countDistinctExact(object.id),
+    Entities = collectArray(record(score = dt.security.risk.score, name = object.name, id = object.id), maxLength: 100000)
+  }, by:{vulnerability.id}
+| fieldsAdd TopEntities = arraySlice(arraySort(Entities, direction: "descending"), from: 0, to: 5)
+| fieldsRemove Entities
+| sort dt.security.risk.score desc, AffectedEntities desc
+| limit 5
+```
+
+### Net new in a period: scan-aware anti-join
+
+"New" is a vulnerability-and-entity pair in the current snapshot that was **not** in a baseline slice `<period>` ago (at
+any risk level, so a pair that merely escalated, for example from HIGH to CRITICAL, is not new), and
+only if that entity **was scanned** in the baseline slice. Without the scan check, an entity that was merely not scanned
+in the slice looks new: on one tenant a plain `30m` baseline reported 18 new vulnerabilities, a `6h` baseline reported 2,
+and the scan-aware `30m` baseline also 2, at a fifth of the scanned bytes of the `6h` one (92 MB against 439 MB). Pairs on
+entities that were not scanned in the baseline cannot be judged: they are counted as `NotAssessable`, never as new.
+
+```dql-template
+fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| join kind:leftOuter, on:{object.id}, [
+    fetch security.events, from:-<period>, to:-<period>+30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_SCAN"
+    | summarize { baselineScans = count() }, by:{object.id}
+  ], prefix:"scan."
+| join kind:leftOuter, on:{object.id, vulnerability.id}, [
+    fetch security.events, from:-<period>, to:-<period>+30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+    | dedup {object.id, vulnerability.id}
+    | fields object.id, vulnerability.id
+  ]
+| fieldsAdd assessable = isNotNull(scan.baselineScans), isNewPair = isNotNull(scan.baselineScans) and isNull(right.vulnerability.id)
+| summarize {
+    Findings = count(),
+    NotAssessable = countIf(not assessable),
+    NewFindings = countIf(isNewPair),
+    NewVulnerabilities = countDistinctExact(if(isNewPair, vulnerability.id)),
+    NewAffectedEntities = countDistinctExact(if(isNewPair, object.id))
+  }, by:{dt.security.risk.level}
+| sort dt.security.risk.level asc
+```
+
+**Top new vulnerabilities:** keep the lookup and the two joins, then replace everything after them by the filter and the ranking of the
+top-vulnerabilities query above:
+
+```dql-snippet
+| filter isNotNull(scan.baselineScans) and isNull(right.vulnerability.id)
+| sort dt.security.risk.score desc
+| summarize { ... }, by:{vulnerability.id}   // the summarize, sort and limit of "Top vulnerabilities"
+```
+
+**Rules**
+
+- **Use `kind:leftOuter`.** `kind:outer` is a *full* outer join: it adds baseline-only rows with no risk level and
+  inflates the counts.
+- **Filter the risk level on the current snapshot only, after the latest-row dedup.** A finding downgraded within the
+  window keeps only its latest level, and the baseline lookup carries no risk filter, so an escalation is not reported as
+  new. The baseline side is unique on the join keys (`dedup {object.id, vulnerability.id}`): several component versions
+  on one object have several `finding.id` values and would otherwise duplicate the current rows and inflate `Findings`.
+- **State the baseline.** Name the window the baseline slice used (`<period>` ago, 30 minutes) and report `NotAssessable`
+  beside the new count (on one tenant 8 of 278 CRITICAL pairs, on another 45 of 372 CRITICAL and 194 of 1,162 HIGH).
+- **Entities:** the tail in [SKILL.md § Entity tail](../SKILL.md#entity-tail-top-entities-per-entity-type-with-smartscape-ids) fits these rows (`object.type`, `object.id`,
+  `object.name`); `dt.smartscape_source.id` already carries the Smartscape id (a `smartscape_id` type: `toString()` it
+  for string work), so the link lookup in [deep-links.md](deep-links.md) is only needed for `object.id` values in classic form.
+- **Links:** these recipes carry `finding.id`; the report-row blocks below and the ranked tail return link fields to copy
+  ([deep-links.md](deep-links.md)).
+- **Muted: only through the lookup; no resolution.** A finding that stops being re-emitted is no longer reported; this
+  model cannot say resolved. Do not report a resolved count from it.
+- **Distinct vulnerabilities:** count `vulnerability.id`, never `finding.id` (one vulnerability has one finding per entity).
+
+### Report rows: native vulnerabilities
+
+Building blocks for a report: one row per finding (vulnerability and entity) in the common row shape of
+[SKILL.md § Report rows](../SKILL.md#report-rows-building-blocks-for-reports) (`Origin`, `Provider`, `Risk`, `Item`, `Title`,
+`finding.id`, `EventId`, `EventTs`, `EntityKey`, `EntityName`, `EntityType`), Dynatrace RVA findings only, muted vulnerabilities excluded by the
+lookup above. Substitute `<risk-levels>` and `<period>`; change nothing else. Compose them with the
+[ranked summary tail](common-patterns.md#ranked-summary-tail) as its own query (one per origin; the external rows of
+[vulnerabilities-external.md](vulnerabilities-external.md#report-rows-external-vulnerabilities) are another query, no `append`).
+
+**New in `<period>`**: the vulnerability-and-entity pairs of the `30m` snapshot that were absent from a `30m` baseline
+`<period>` ago, on an entity that was scanned in that baseline (the scan-aware anti-join above). Pairs on entities not
+scanned in the baseline cannot be judged and are not rows, so an empty ranked result is `clean_zero` only when no pair
+was unassessable: run the net-new summary query above beside the rows query (same `<risk-levels>` and `<period>`) and
+report its `NotAssessable` count with the ranked result. If `NotAssessable` is above zero and the ranked result is empty,
+newness could not be assessed for those pairs: say so, never report no new vulnerabilities.
+
+```dql-template
+fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| join kind:leftOuter, on:{object.id}, [
+    fetch security.events, from:-<period>, to:-<period>+30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_SCAN"
+    | summarize { baselineScans = count() }, by:{object.id}
+  ], prefix:"scan."
+| join kind:leftOuter, on:{object.id, vulnerability.id}, [
+    fetch security.events, from:-<period>, to:-<period>+30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+    | dedup {object.id, vulnerability.id}
+    | fields object.id, vulnerability.id
+  ]
+| filter isNotNull(scan.baselineScans) and isNull(right.vulnerability.id)
+| fieldsAdd Origin = "native", Provider = "Dynatrace", Risk = dt.security.risk.level, Item = vulnerability.id, Title = vulnerability.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = object.name, EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+```
+
+**Current**: the `30m` snapshot, deduplicated by `finding.id`, muted excluded.
+
+```dql-template
+fetch security.events, from:now()-30m
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING" and product.name == "Runtime Vulnerability Analytics"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {<risk-levels>})
+| lookup [
+    fetch security.events, from:now()-30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "VULNERABILITY_STATE_REPORT_EVENT" and event.level == "VULNERABILITY"
+    | dedup {vulnerability.id}, sort:{timestamp desc}
+    | fields vulnerability.external_id, muteStatus = vulnerability.mute.status
+  ], sourceField:vulnerability.id, lookupField:vulnerability.external_id, prefix:"sr."
+| filter isNull(vulnerability.mute.status) or vulnerability.mute.status != "MUTED"
+| filter isNull(sr.muteStatus) or sr.muteStatus != "MUTED"
+| fieldsAdd Origin = "native", Provider = "Dynatrace", Risk = dt.security.risk.level, Item = vulnerability.id, Title = vulnerability.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = object.name, EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+```
+
+Verified on one Dynatrace tenant (2026-11-26) that emits findings and state reports and on one that emits findings only.
 
 ---
 
@@ -107,7 +412,7 @@ Steps 1 + 2 (optional) + 3 + 4.**
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT",
                         "VULNERABILITY_STATUS_CHANGE_EVENT",
                         "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -227,6 +532,38 @@ per-vulnerability summarize.
 > inverted** — `REDUCED` wins (degraded telemetry = more conservative outcome); `FULL` wins
 > only when every entity was fully assessed.
 
+**Derived statuses are worst-of, not all-of.** `vulnerability.exposure.status`,
+`vulnerability.vulnerable_function.status` and `vulnerability.data_assets.status` take the worst value
+across the finding's affected entities: `PUBLIC_NETWORK` says that **at least one** entity is publicly
+exposed, not every one. Measured on one tenant: a `SOFTWARE` finding on two Node.js process groups
+derived `PUBLIC_NETWORK`, while one process was `PUBLIC_NETWORK` and the other `ADJACENT_NETWORK`. A
+per-entity claim ("both processes are publicly exposed") needs the raw statuses grouped by
+`affected_entity.id`. Run this after Step 1 and a Step 2 filter on the finding, instead of Step 3. It keeps the
+canonical `vulnerability.resolution.status` and `vulnerability.mute.status`, so the Step 4 baseline still appends
+after it, and it ends the pipeline at one row per finding and entity:
+
+```dql-snippet
+| summarize {affected_entity.name=takeFirst(affected_entity.name),
+             vulnerability.resolution.status=takeFirst(vulnerability.resolution.status),
+             vulnerability.mute.status=takeFirst(vulnerability.mute.status),
+             vulnerability.davis_assessment.exposure_status=takeFirst(vulnerability.davis_assessment.exposure_status),
+             vulnerability.davis_assessment.vulnerable_function_status=takeFirst(vulnerability.davis_assessment.vulnerable_function_status),
+             vulnerability.davis_assessment.data_assets_status=takeFirst(vulnerability.davis_assessment.data_assets_status)},
+            by:{vulnerability.display_id, affected_entity.id}
+```
+
+Only the Step 4 baseline composes with this block. The other Step 4 rows filter derived Step 3 fields
+(`vulnerability.exposure.status`, `vulnerability.risk.level`, and so on) that it does not produce, and fail with
+`FIELD_DOES_NOT_EXIST`. Filter one entity's status on the raw field instead, for example
+`| filter vulnerability.resolution.status=="OPEN" AND vulnerability.mute.status!="MUTED" AND vulnerability.davis_assessment.exposure_status=="PUBLIC_NETWORK"`.
+
+**`related_entities.names` and `related_entities.ids` mix entity types.** Step 3 concatenates
+workloads, clusters, applications, services, hosts and databases into one array with no type tag. On
+the finding above it held two service names and two host names, with nothing to say which is which.
+Use the flat arrays for matching only. When the answer labels entity types (service, host, workload),
+add a typed collector per labelled group to the summarize and report from it, for example
+`related_entities.services.names=arrayDistinct(arrayRemoveNulls(collectArray(related_entities.services.names, expand:true)))`.
+
 **Naming note:** raw events carry full namespace
 (`vulnerability.davis_assessment.exposure_status`, etc.); the Stage-3 `fieldsAdd`
 collapses them to shortened forms (`vulnerability.exposure.status`, etc.). Downstream
@@ -302,7 +639,7 @@ fields this count needs. Muted rows score 0 (mute-aware score), so they land und
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT",
                         "VULNERABILITY_STATUS_CHANGE_EVENT",
                         "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -436,6 +773,7 @@ anti-join, and the cross-provider view.
 12. **Never use `vulnerability.parent.*`** (deprecated; derive from Step 3).
 13. **Mute metadata is per-entity** - never collapse it to vulnerability-level ([vulnerabilities-lifecycle.md § Mute Audit](vulnerabilities-lifecycle.md#dt-rva-mute-audit-who-muted-what-why-when)).
 14. **Simple count questions use one summarize with `countIf`** - avoid adding unrequested grouping dimensions.
+15. **Quote `affected_entity.name` exactly as returned every time a name appears** - in every table, list and sentence, not only the first mention. Where the full name is too long, give `affected_entity.id`, never a shortened name or a nickname such as "the auth service". A process group name such as `bin/www (user-auth-service) unguard-user-auth-service-*` shortened to `user-auth-service` reads as the service of the same name, which is a different entity.
 
 ---
 

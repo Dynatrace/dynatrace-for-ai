@@ -1,0 +1,14 @@
+name: ${extension_id}
+version: 0.0.1
+minDynatraceVersion: ${schema_version}
+minEECVersion: ${schema_version}
+author:
+  name: Dynatrace
+
+keywords:
+  - title:${title}
+  - category:${category}
+  - tech:${tech}
+  - vendor:${vendor}
+  - icon:None
+  - entity:None

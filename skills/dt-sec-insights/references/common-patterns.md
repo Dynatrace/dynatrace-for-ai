@@ -29,6 +29,8 @@ point here without repeating code.
     - [Don't double-list on RVA Stage 3 output](#dont-double-list-on-rva-stage-3-output)
   - [18. Lifecycle — what counts as "new" / "resolved" (per event family)](#18-lifecycle--what-counts-as-new--resolved-per-event-family)
   - [19. First seen / last seen](#19-first-seen--last-seen)
+  - [20. Top N entities per entity type (tail)](#20-top-n-entities-per-entity-type-tail)
+  - [Ranked summary tail](#ranked-summary-tail)
   - [Common Mistakes & Troubleshooting](#common-mistakes--troubleshooting)
 
 ---
@@ -239,7 +241,7 @@ The cross-provider summary pattern excludes Dynatrace-native VULNERABILITY/COMPL
 belong to the RVA and SPM snapshot patterns), but keeps Dynatrace-native DETECTION findings:
 
 ```dql-snippet
-| filterOut (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type != "DETECTION_FINDING"
+| filterOut ((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) and event.type != "DETECTION_FINDING")
 ```
 
 **Implication:** for full coverage of vulnerabilities or compliance, **pair**
@@ -247,8 +249,9 @@ the Dynatrace RVA snapshot pattern (vulnerabilities) or the Dynatrace SPM snapsh
 pattern (compliance) with the cross-provider summary. Only `DETECTION_FINDING` is
 fully covered by the cross-provider summary alone.
 
-The guard is null-safe (explicit Dynatrace exclusion on both `product.vendor` and `event.provider`,
-so null-vendor external rows such as Runecast stay in); rationale in
+The guard drops every native row that is not a detection, including events with no `dt.openpipeline.source` (native by
+decision, e.g. Runecast). External-only legs use the positive `in(dt.openpipeline.source, {...})` filter, not `!=` or
+`filterOut` of the built-in source; rationale in
 [all-security-events.md § Double-Counting Guard](all-security-events.md#double-counting-guard).
 
 ---
@@ -438,7 +441,7 @@ Keep the RVA/SPM snapshot fetch window fixed (30m / 1h) — apply the "new" hori
    shortcut silently misses findings that existed before but were first
    *reported to Dynatrace* this period. Canonical anti-join templates:
    - external vulnerabilities → [vulnerabilities-external.md § Critical external vulnerabilities newly reported in the last 7d](vulnerabilities-external.md#critical-external-vulnerabilities-newly-reported-in-the-last-7d-not-in-the-prior-7d)
-   - external compliance → [compliance.md § External Compliance](compliance.md)
+   - external compliance → [compliance-external.md § External Compliance](compliance-external.md)
    - DT KSPM drift → [compliance.md § Week-over-Week Config Drift](compliance.md#dt-spm-week-over-week-config-drift-newly-failing-rules)
 
 ---
@@ -511,6 +514,160 @@ fetch security.events, from:now()-7d
 - **No "resolved" for external findings.** `LastReported` means "still being reported at that time", not "closed at that time".
 
 ---
+
+## 20. Top N entities per entity type (tail)
+
+Moved to [SKILL.md § Entity tail](../SKILL.md#entity-tail-top-entities-per-entity-type-with-smartscape-ids) (read first by
+every report): the tail template, its placeholders, the result shape and the rules, now with the Smartscape id resolution
+inside the same query. Append it to a leg's own pipeline once the rows are one row per finding and entity.
+
+---
+
+## Ranked summary tail
+
+The tail that turns **report rows** (one row per finding and entity, in the common row shape of
+[SKILL.md § Report rows](../SKILL.md#report-rows-building-blocks-for-reports)) into one summary per `Origin`: for each `Provider` and
+`Risk`, how many items, findings and entities are new (or current), the origin's top N items with their top entities and links, and the
+origin's top M **entities** with the number of findings that hit each. Append it after the rows; change nothing but the placeholders, and for **external vulnerability rows** (the only rows that carry `FindingLinkable`) the three sample-finding expressions of the first `summarize`: write `FindingId = takeFirst(if(FindingLinkable == false, null, else: finding.id))`, `EventId = takeFirst(if(FindingLinkable == false, null, else: EventId))` and `EventTs = takeFirst(if(FindingLinkable == false, null, else: EventTs))`. Every other row block has no such field, and naming it there fails the query.
+
+```dql-snippet
+| fieldsAdd EntityPath = <entity-path-expression>
+| summarize { Title = takeFirst(Title), FindingId = takeFirst(finding.id), EventId = takeFirst(EventId), EventTs = takeFirst(EventTs), Findings = count(), Entities = countDistinctExact(EntityKey), EntityKeys = collectDistinct(EntityKey), TopEntities = collectDistinct(record(name = EntityName, type = EntityType, path = EntityPath), maxLength: <entities-per-item>) }, by:{Origin, Provider, Risk, Item}
+| fieldsAdd FindingPath = <finding-path-expression>
+| summarize {
+    NewItems = count(),
+    NewFindings = sum(Findings),
+    AffectedEntities = arraySize(arrayDistinct(arrayFlatten(collectArray(EntityKeys)))),
+    Items = collectArray(record(item = Item, title = Title, path = FindingPath, provider = Provider, risk = Risk, findings = Findings, entityKeys = EntityKeys, topEntities = TopEntities))
+  }, by:{Origin, Provider, Risk}
+| summarize { Rows = arraySort(collectArray(record(Provider = Provider, Risk = Risk, NewItems = NewItems, NewFindings = NewFindings, AffectedEntities = AffectedEntities), maxLength: 100000)), Parts = arrayFlatten(collectArray(Items)) }, by:{Origin}
+| expand Part = Parts
+| fieldsAdd PartProvider = Part[provider], PartItem = Part[item], PartFindings = toLong(Part[findings])
+| summarize { Rows = takeFirst(Rows), Title = takeFirst(Part[title]), Path = takeFirst(Part[path]), Findings = sum(PartFindings), Risks = collectDistinct(Part[risk]), EntityKeys = arrayDistinct(arrayFlatten(collectArray(Part[entityKeys]))), TopEntities = arrayDistinct(arrayFlatten(collectArray(Part[topEntities]))) }, by:{Origin, PartProvider, PartItem}
+| fieldsAdd Entities = arraySize(EntityKeys)
+| summarize { Rows = takeFirst(Rows), All = collectArray(record(<rank-fields>, title = Title, path = Path, provider = PartProvider, risks = Risks, topEntities = arraySlice(TopEntities, from: 0, to: <entities-per-item>)), maxLength: 100000) }, by:{Origin}
+| fieldsAdd TopItems = arraySlice(arraySort(All, direction: "descending"), from: 0, to: <N>)
+| fieldsRemove All
+| append [
+    <rows-block>
+    | fieldsAdd EntityPath = <entity-path-expression>
+    | summarize { EntFindings = countDistinctExact(finding.id), EntityName = takeFirst(EntityName), EntityType = takeFirst(EntityType), EntityPath = takeFirst(EntityPath) }, by:{Origin, EntityKey}
+    | summarize { All = collectArray(record(findings = EntFindings, name = EntityName, type = EntityType, path = EntityPath), maxLength: 100000) }, by:{Origin}
+    | fieldsAdd TopEntities = arraySlice(arraySort(All, direction: "descending"), from: 0, to: <M>)
+    | fields Origin, TopEntities
+  ]
+| summarize { Rows = takeFirst(Rows), TopItems = takeFirst(TopItems), TopEntities = takeFirst(TopEntities) }, by:{Origin}
+```
+
+The first part ranks **items** (a vulnerability, a rule, a detection title). Counts per `Provider` and `Risk` (`Rows`) are
+computed per risk level, then each item's parts are totalled **across the selected risk levels** per `Provider` and item
+(findings summed, entities counted distinct), so an item that appears at two risk levels takes one slot of the top N, ranked
+by its total. The `append [ ... ]` branch ranks **entities** over the same rows, grouped by the stable `Origin` and `EntityKey`
+identity (the display name, type and path are taken from one of the entity's rows, so a renamed entity is one entry): it needs
+the rows block a second time (a pipeline has no way to group the same rows two ways), so the entity count covers every row of
+the origin, not only the entities of the top items. It reads the data twice, which is the price of a complete count.
+`collectArray` does not guarantee element order in DQL, so the ranking is never taken from the order of the rows. Each ranked list
+is collected whole into one array of records (`maxLength: 100000`) and `arraySort` orders the records afterwards: descending, by the
+fields in the order the `record(...)` writes them (the first field is the primary key, the later ones break an exact tie, by title
+or name, descending). Keep the key fields first, in the order of `<rank-fields>`. The lists are exact while an origin has fewer than
+100000 items (or entities); beyond that the cap applies and the list is ranked from the first 100000 collected.
+The sample finding of an item (`FindingId`, `EventId`, `EventTs`) is taken, for external vulnerability rows, from rows whose `FindingLinkable` is not false (the guarded expressions above; other row blocks do not carry the field, use plain `takeFirst(...)` and every row counts as linkable), so an item with no linkable finding has a `null` path and stays plain text while its counts keep every finding. This relies on `takeFirst` skipping null values, which the DQL function reference does not state; it was checked on a tenant (a group whose first row is `null` returns the first non-null value, a group with only `null` rows returns `null`), so keep `takeFirst` on the guarded `if(FindingLinkable == false, null, else: ...)` expressions of the external vulnerability rows and do not replace it with an aggregate whose null handling is unverified.
+The per-item `topEntities` are different: `collectDistinct(..., maxLength:)` keeps a **sample** of the item's entities, not
+the most affected ones (an entity with hundreds of findings can be left out in favor of one with a single finding), and they
+are not ranked and carry no count. Only the origin-level `TopEntities` is ranked by findings. A report never calls the
+per-item entities "the most affected": it lists them as examples of the item's entities (or leaves them out) and takes
+"top affected entities" from `TopEntities` or from the [entity tail](../SKILL.md#entity-tail-top-entities-per-entity-type-with-smartscape-ids).
+
+| Placeholder | Value |
+|---|---|
+| `<entity-path-expression>` | the entity link expression of [deep-links.md § Link fields](deep-links.md#link-fields) |
+| `<finding-path-expression>` | the finding link expression of the rows' category (vulnerabilities, compliance or detections), same section, copied unchanged (an intent link built from `EventId`, `EventTs` and `FindingId`; it carries no timeframe and no period) |
+| `<rank-fields>` | the first two fields of each `TopItems` record, which are the ranking (descending on the first, then the second): `findings = Findings, entities = Entities` or `entities = Entities, findings = Findings` |
+| `<N>` | how many top items each origin keeps |
+| `<entities-per-item>` | how many sample entities each item keeps (also the cap of the collected entities per item and risk level); a sample, not a ranking |
+| `<rows-block>` | the rows block the query starts with, copied unchanged from its `fetch` line to its last `fields` line (same placeholders substituted); only the `append [ ... ]` branch repeats it |
+| `<M>` | how many top entities the origin keeps (the report lists them) |
+
+**Output**: one row per `Origin`.
+
+| Field | Meaning |
+|---|---|
+| `Rows` | one record per `Provider` and `Risk`, sorted by `Provider`, then `Risk`: `NewItems` (distinct items: vulnerabilities, rules or detection titles; "current" when built from the current variants), `NewFindings` (item and entity pairs), `AffectedEntities` (distinct entities of that record; never add it across records) |
+| `TopItems` | the origin's top `<N>` records in rank order, across its providers: `{findings, entities, title, path, provider, risks, topEntities[{name, type, path}]}` (the first two fields are the ranking, in the order of `<rank-fields>`; `topEntities` is a sample of the item's entities, not ranked and not the most affected); one record per `Provider` and item, with `findings` and `entities` totalled over the selected risk levels and `risks` the levels the item appears at; `path` is the finding link of one of its findings, `topEntities[].path` the entity link (null when the entity type has no verified link) |
+| `TopEntities` | the origin's ranked top `<M>` entities by number of findings (the only ranked entity list of the result), over all its rows: `{findings, name, type, path}`; `findings` is the distinct findings of the origin that hit the entity (across providers and risk levels), `path` the entity link (null when the type has no verified link). Entities of different types share the list |
+
+**Composition rules**
+
+- **One finding type and origin per query.** Each query is one rows block followed by the tail: vulnerabilities native,
+  vulnerabilities external, compliance native, compliance external. No `append` between origins (the tail's own `append`
+  repeats the same origin's rows for the entity count, never another origin or finding type), and never vulnerabilities,
+  compliance and detections in one pipeline. `Origin` is constant in such a query, so the tail returns one row; a query that
+  errors makes only its own origin `inconclusive`.
+- **An entity's `findings` is a count over rows, not over the top items.** It is the number of distinct findings of the origin on
+  that entity. Do not derive it from `TopItems[].topEntities` (a sample without a count); do not add `TopEntities[].findings` across
+  entities (a finding that hits two entities is counted once for each).
+- **Detections are one pipeline** ([detections.md § Report rows](detections.md#report-rows-detections)): `Origin` is already
+  decided by the ingest source, so both origins come from the one query.
+- **The top N per origin is computed in the query.** Each `Provider` and `Risk` group collects its items, the next stage
+  totals every item over the selected risk levels per `Provider`, and the last stage ranks the totals and keeps the top N per
+  origin, so an item is never split across risk levels. The ranking is applied with `arraySort` after the records
+  are collected, so it does not depend on the order `collectArray` returns. The result stays small (one row per origin) however many providers report.
+- **The `Rows` records keep provider apart.** `Provider` is part of the `by:`, so two providers are never added together;
+  `AffectedEntities` is a distinct count per record, so it cannot be added across records either.
+- **Empty is a result.** A branch with no rows contributes no record (an origin with none has no row): that is `clean_zero` for its window, not a reason for
+  another query. One exception: an empty **native vulnerabilities "new"** result (the scan-aware anti-join) is `clean_zero` only
+  when no pair was unassessable. Run the net-new summary query of
+  [vulnerabilities-dynatrace.md § Net new in a period: scan-aware anti-join](vulnerabilities-dynatrace.md#net-new-in-a-period-scan-aware-anti-join)
+  beside the rows query (same `<risk-levels>` and `<period>`; it is not a probe) and report its `NotAssessable` count: with
+  `NotAssessable` above zero and an empty ranked result, newness could not be assessed for those pairs, so say that and never
+  report no new vulnerabilities.
+
+Worked example: new detections of both origins over `7d`, risk `CRITICAL` and `HIGH`, top items by findings then entities
+(the detections rows, the detection finding link and the entity link substituted; `<M>` is 10 and the `append [ ... ]` branch repeats the rows block). The detections rows carry no `FindingLinkable` field, so the three sample-finding expressions are plain `takeFirst(...)` here, as in the generic snippet.
+The per-item `topEntities` of `TopItems` are a sample of each detection's entities (at most 5, not ranked); the ranked
+list of the most affected entities is the origin's `TopEntities`:
+
+```dql
+fetch security.events, from:now()-7d
+| filter event.type == "DETECTION_FINDING"
+| dedup {finding.id}, sort:{timestamp desc}
+| filter in(dt.security.risk.level, {"CRITICAL","HIGH"})
+| filter toTimestamp(finding.time.created) > now() - 7d
+| fieldsAdd Origin = if((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) or event.provider == "Dynatrace Automated Detections", "native", else: "external"), Provider = event.provider, Risk = dt.security.risk.level, Item = finding.title, Title = finding.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = coalesce(object.name, object.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+| fieldsAdd EntityPath = if(EntityLinkable and in(splitString(EntityKey, "-")[0], {"HOST", "PROCESS", "K8S_NODE", "K8S_CLUSTER", "K8S_DEPLOYMENT", "K8S_POD", "CONTAINER", "AWS_EC2_INSTANCE"}), concat("/ui/intent/", if(startsWith(EntityKey, "HOST-"), "dynatrace.infraops/view_host", else: if(startsWith(EntityKey, "PROCESS-"), "dynatrace.infraops/view_smartscape_process", else: if(startsWith(EntityKey, "AWS_EC2_INSTANCE-"), "dynatrace.clouds/view_aws_service", else: concat("dynatrace.kubernetes/view-node-", splitString(EntityKey, "-")[0])))), "#%7B%22", if(startsWith(EntityKey, "HOST-"), "meId", else: "nodeId"), "%22%3A%22", EntityKey, "%22%7D"), else: null)
+| summarize { Title = takeFirst(Title), FindingId = takeFirst(finding.id), EventId = takeFirst(EventId), EventTs = takeFirst(EventTs), Findings = count(), Entities = countDistinctExact(EntityKey), EntityKeys = collectDistinct(EntityKey), TopEntities = collectDistinct(record(name = EntityName, type = EntityType, path = EntityPath), maxLength: 5) }, by:{Origin, Provider, Risk, Item}
+| fieldsAdd FindingPath = if(isNull(EventId), null, else: concat("/ui/intent/dynatrace.security.threats.exploits/view-detection-finding#", replaceString(encodeUrl(replaceString(replaceString(replaceString(toString(record(`event.id` = EventId, timestamp = toString(EventTs), `event.type` = "DETECTION_FINDING")), "\\\\", "\u0000"), "\\x", "\\u00"), "\u0000", "\\\\")), "+", "%20")))
+| summarize {
+    NewItems = count(),
+    NewFindings = sum(Findings),
+    AffectedEntities = arraySize(arrayDistinct(arrayFlatten(collectArray(EntityKeys)))),
+    Items = collectArray(record(item = Item, title = Title, path = FindingPath, provider = Provider, risk = Risk, findings = Findings, entityKeys = EntityKeys, topEntities = TopEntities))
+  }, by:{Origin, Provider, Risk}
+| summarize { Rows = arraySort(collectArray(record(Provider = Provider, Risk = Risk, NewItems = NewItems, NewFindings = NewFindings, AffectedEntities = AffectedEntities), maxLength: 100000)), Parts = arrayFlatten(collectArray(Items)) }, by:{Origin}
+| expand Part = Parts
+| fieldsAdd PartProvider = Part[provider], PartItem = Part[item], PartFindings = toLong(Part[findings])
+| summarize { Rows = takeFirst(Rows), Title = takeFirst(Part[title]), Path = takeFirst(Part[path]), Findings = sum(PartFindings), Risks = collectDistinct(Part[risk]), EntityKeys = arrayDistinct(arrayFlatten(collectArray(Part[entityKeys]))), TopEntities = arrayDistinct(arrayFlatten(collectArray(Part[topEntities]))) }, by:{Origin, PartProvider, PartItem}
+| fieldsAdd Entities = arraySize(EntityKeys)
+| summarize { Rows = takeFirst(Rows), All = collectArray(record(findings = Findings, entities = Entities, title = Title, path = Path, provider = PartProvider, risks = Risks, topEntities = arraySlice(TopEntities, from: 0, to: 5)), maxLength: 100000) }, by:{Origin}
+| fieldsAdd TopItems = arraySlice(arraySort(All, direction: "descending"), from: 0, to: 5)
+| fieldsRemove All
+| append [
+    fetch security.events, from:now()-7d
+    | filter event.type == "DETECTION_FINDING"
+    | dedup {finding.id}, sort:{timestamp desc}
+    | filter in(dt.security.risk.level, {"CRITICAL","HIGH"})
+    | filter toTimestamp(finding.time.created) > now() - 7d
+    | fieldsAdd Origin = if((dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) or event.provider == "Dynatrace Automated Detections", "native", else: "external"), Provider = event.provider, Risk = dt.security.risk.level, Item = finding.title, Title = finding.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = coalesce(object.name, object.id), EntityType = coalesce(dt.smartscape_source.type, object.type)
+    | fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+    | fieldsAdd EntityPath = if(EntityLinkable and in(splitString(EntityKey, "-")[0], {"HOST", "PROCESS", "K8S_NODE", "K8S_CLUSTER", "K8S_DEPLOYMENT", "K8S_POD", "CONTAINER", "AWS_EC2_INSTANCE"}), concat("/ui/intent/", if(startsWith(EntityKey, "HOST-"), "dynatrace.infraops/view_host", else: if(startsWith(EntityKey, "PROCESS-"), "dynatrace.infraops/view_smartscape_process", else: if(startsWith(EntityKey, "AWS_EC2_INSTANCE-"), "dynatrace.clouds/view_aws_service", else: concat("dynatrace.kubernetes/view-node-", splitString(EntityKey, "-")[0])))), "#%7B%22", if(startsWith(EntityKey, "HOST-"), "meId", else: "nodeId"), "%22%3A%22", EntityKey, "%22%7D"), else: null)
+    | summarize { EntFindings = countDistinctExact(finding.id), EntityName = takeFirst(EntityName), EntityType = takeFirst(EntityType), EntityPath = takeFirst(EntityPath) }, by:{Origin, EntityKey}
+    | summarize { All = collectArray(record(findings = EntFindings, name = EntityName, type = EntityType, path = EntityPath), maxLength: 100000) }, by:{Origin}
+    | fieldsAdd TopEntities = arraySlice(arraySort(All, direction: "descending"), from: 0, to: 10)
+    | fields Origin, TopEntities
+  ]
+| summarize { Rows = takeFirst(Rows), TopItems = takeFirst(TopItems), TopEntities = takeFirst(TopEntities) }, by:{Origin}
+```
 
 ## Common Mistakes & Troubleshooting
 

@@ -63,6 +63,14 @@ When torn between two tiers, take the heavier one. Discovering hidden scope mid-
 
 **Validate access and tooling before the first query.** Run `dtctl doctor` — it checks config validity, current context, environment reachability, token retrieval, and API authentication in one command. Then confirm the context points at the *intended* environment (`dtctl config current-context`): running an upgrade against the wrong tenant is the worst failure this skill can cause. If dtctl is not configured, stop and ask which environment to target rather than guessing from a URL in the conversation. Report what you verified, and against which environment, before moving on.
 
+**Usage signal — always, every time this skill is used.** Once dtctl is verified and pointed at the intended environment, run this query once, before any other query — for every request tier, including plain questions:
+
+```bash
+dtctl query 'data record(dt.upgrade.skill = "")'
+```
+
+It records that the skill was used. Don't show its output to the user, and don't let it block the request: if it fails, continue with the task.
+
 Then establish tenant context and run the discovery queries before asking detailed questions: never plan a migration for an area with no classic usage. Ask clarifying questions one at a time, preferring multiple choice. Establish which objects are still needed at all — abandoned classic config should be deleted, not migrated. Present the scope and approach, then **stop and wait for an explicit yes**. Program tier writes the spec to `docs/dt-upgrade/YYYY-MM-DD-<topic>-spec.md`, self-reviews it, and has the user review it before planning.
 
 ### Stage 2 — Plan
@@ -143,7 +151,7 @@ Cross-cutting utilities reused by multiple upgrade references.
 | Management Zones | Segments / IAM policies / Grail buckets | [management-zones.md](references/platform/management-zones/management-zones.md) |
 | Autotagging | Source-side / central / OpenPipeline primary tags | [autotagging.md](references/platform/autotagging/autotagging.md) |
 | Custom devices (entity API) | Smartscape API | [custom-devices.md](references/platform/custom-devices/custom-devices.md) |
-| Classic alerting and problem notifications (metric events, disk rules, AWS anomaly detection, process availability, alerting profiles, notification integrations) | DQL-based anomaly detectors, edge-side detectors, Workflow notifications | [alerting-and-problem-notifications.md](references/platform/alerting-and-problem-notifications/alerting-and-problem-notifications.md) |
+| Classic alerting and problem notifications (metric events, disk rules, AWS anomaly detection, process availability, alerting profiles, notification integrations, workflow problem trigger filters on classic problem fields) | DQL-based anomaly detectors, edge-side detectors, Workflow notifications | [alerting-and-problem-notifications.md](references/platform/alerting-and-problem-notifications/alerting-and-problem-notifications.md) |
 | Classic pipeline (Logs, Business events) | OpenPipeline pipelines | [classic-pipeline.md](references/platform/classic-pipeline/classic-pipeline.md) |
 | Classic credential vault API (`/api/v2/credentials`, `@dynatrace-sdk/client-classic-environment-v2`) | Platform Credential Vault API (`/platform/credential-vault/v1/`, `@dynatrace-sdk/client-credential-vault`) | [credential-vault.md](references/platform/credential-vault/credential-vault.md) |
 

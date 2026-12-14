@@ -24,6 +24,8 @@ These are the six values defined by the semantic dictionary. `error.type` carrie
 
 **CSP violations** are a separate event type fully documented in [csp-violations.md](csp-violations.md).
 
+**Minified or obfuscated stack traces** (`exception.stack_trace`) are resolved with uploaded source maps; to upload them or find out why a trace is still minified, see [symbol-files.md](symbol-files.md).
+
 ## Contents
 
 - [Metric-Based Queries](#metric-based-queries)

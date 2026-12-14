@@ -5,7 +5,7 @@ smartscape rows) per Smartscape entity: Critical/High/Medium/Low counts per work
 or cloud entity. Each template is a complete pipeline; no other file is needed.
 
 > **Route.** Load this file for a stream that needs aggregation (risk counts, top-N, "map external
-> findings to workloads"). For a SUPPLIED identifier (one digest, host IP, Smartscape id, GenAI
+> findings to workloads"). For a SUPPLIED identifier (one digest, host IP or name, Smartscape id, GenAI
 > process) load [identity-mapping.md](identity-mapping.md) instead; this file and its pre-flight are not
 > needed. The `summarize` steps assume `dt.security.risk.level` and/or
 > `compliance.rule.severity.level` on the rows; callers without them keep only the entity keys.
@@ -18,7 +18,7 @@ or cloud entity. Each template is a complete pipeline; no other file is needed.
 - [Problem → Affected Entities → Findings (two-query chain)](#problem--affected-entities--findings-two-query-chain)
 - [Cloud Entity Enrichment (Path 1 only)](#cloud-entity-enrichment-path-1-only)
 - [K8s Workload Enrichment (Paths 1 + 2)](#k8s-workload-enrichment-paths-1--2)
-- [Host Enrichment by IP](#host-enrichment-by-ip) · [by Entity](#host-enrichment-by-entity-paths-1--2)
+- [Host Enrichment by IP, then host name](#host-enrichment-by-ip) · [by Entity](#host-enrichment-by-entity-paths-1--2)
 - [Natural-language entity name fallback](#natural-language-entity-name-fallback)
 - [Entity-Scoping OR-Chain](#entity-scoping-or-chain) · [AI services scope](#scope-a-finding-stream-to-ai-services)
 - [Best Practices](#best-practices)
@@ -32,14 +32,17 @@ confirm the stream carries a resolvable identifier before the expensive append c
 populated, skip the chain and report the gap. The scan is tenant-wide (about 15 GB at 24h on a
 busy tenant): when the user names a provider, add
 `| filter contains(event.provider, "<name>", caseSensitive:false) or contains(product.name, "<name>", caseSensitive:false)`
-after the Dynatrace exclusion in both steps. Use the full name the user gave (a short fragment such
+after the external-source filter in both steps. Use the full name the user gave (a short fragment such
 as "ecr" also matches "Secret scanning"); `product.name` covers integrations whose `event.provider`
 is null. Step 1 without the filter lists the exact provider strings if the name needs confirming.
+Escape `\` and `"` in `<name>` before substituting it into the string literal.
+The external filter is a positive `in(...)` on the known ingest sources (it prunes the scan). An integration that ingests
+through another source value is missed: list the values with `summarize count(), by:{dt.openpipeline.source}` and add it.
 
 ```dql
 // Step 1: check identifier presence across providers
 fetch security.events, from:now()-24h
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})
 | summarize {
     findings = count(),
@@ -51,7 +54,7 @@ fetch security.events, from:now()-24h
 ```dql
 // Step 2 (if has dt.smartscape_source.id > 0): check entity granularity
 fetch security.events, from:now()-24h
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter isNotNull(dt.smartscape_source.id)
 | summarize Count=count(), by:{event.provider, dt.smartscape_source.type}
 | sort Count desc
@@ -59,7 +62,7 @@ fetch security.events, from:now()-24h
 
 **Interpretation:**
 - Workload `dt.smartscape_source.type` → Path 1 yields matches; namespace, cluster, or cloud-resource type → Path 1 returns 0, use Path 2.
-- Both identifier counts 0 → no K8s workload mapping possible; report it and use host-by-IP if `host.ip` exists.
+- Both identifier counts 0 → no K8s workload mapping possible; report it and use host-by-IP, then host name, if `host.ip` or `host.name` exists.
 - Registry scanners (Amazon ECR, Google Artifact Registry) report on a slow, bursty cadence: when `has container_image.digest` is 0 at 24h, repeat Step 1 at 7 days before concluding.
 
 ---
@@ -103,7 +106,7 @@ Cloud entities resolve via `dt.smartscape_source.id` directly; no container trav
 
 ```dql
 fetch security.events
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 // Semantic-dictionary guard: drop events without type or object id
 | filterOut isNull(event.type) or isNull(object.id)
 | filter exists(dt.smartscape_source.id)
@@ -142,7 +145,7 @@ cadence. The final `dedup` after `append` removes duplicates from multiple match
 
 ```dql
 fetch security.events, from:now()-7d
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})
 | filter isNotNull(finding.id) AND isNotNull(object.id) AND isNotNull(dt.security.risk.level)
 | fieldsAdd repository = coalesce(artifact.repository, container_image.repository)
@@ -158,7 +161,7 @@ fetch security.events, from:now()-7d
 // Path 2
 | append [
     fetch security.events, from:now()-7d
-    | filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
+    | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
     | filter in(event.type, {"VULNERABILITY_FINDING", "DETECTION_FINDING", "COMPLIANCE_FINDING"})
     | filter isNotNull(container_image.digest)
     | fieldsAdd repository = coalesce(artifact.repository, container_image.repository)
@@ -201,32 +204,80 @@ fetch security.events, from:now()-7d
 
 ## Host Enrichment by IP
 
-Expands the `host.ip` array field, normalizes via `ip()`, then joins HOST
-smartscapeNodes on IP.
+Resolves a finding to a HOST by **IP first, host name as fallback**: expands the `host.ip` field,
+normalizes it with `ip()` and joins HOST smartscapeNodes on IP; findings none of whose IPs resolves (or
+that carry no IP, e.g. a share of Tenable findings carry only `host.name`) are matched on the host
+name instead. The decision is made per event, not per expanded IP row: an event with several IPs keeps
+every host its IPs resolve to, and its host name is consulted only when NO IP resolved, so a name never
+adds a second host next to an IP match. The name arm accepts only names that identify exactly ONE HOST,
+so a shared name never fans a finding out to several hosts.
 
 ```dql
 fetch security.events, from:now()-24h
-// Semantic-dictionary guard: drop events without type, object id, or host IP
-| filterOut isNull(event.type) or isNull(object.id) or isNull(host.ip)
+// External findings only: Dynatrace-native rows carry host.name but already resolve via dt.smartscape_source.id
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
+// Semantic-dictionary guard: drop events without type or object id, or with neither a host IP nor a host name
+| filterOut isNull(event.type) or isNull(object.id) or (isNull(host.ip) and isNull(host.name))
+| fieldsAdd hostNameKey=lower(host.name)
 | expand host.ip
 | fieldsAdd host.ip=ip(host.ip)
 | join [
     smartscapeNodes HOST
-    | expand ip
-  ], on:{left[host.ip]==right[ip]}, fields:{host.id=id, host.name=name}
-// Dedup AFTER the join: one finding on several IPs of the same host counts once
-| dedup {host.id, host.name, host.ip, event.provider, finding.id, object.id, dt.security.risk.level},
-        sort:{timestamp desc}
+    | fields id, ip
+    | expand host.ip=ip
+  ], kind:leftOuter, on:{host.ip}, fields:{id_by_ip=id}
+// Name arm: only names that identify exactly one HOST
+| join [
+    smartscapeNodes HOST
+    | fieldsAdd hostNameKey=lower(name)
+    | summarize {nameMatches=count(), id=takeFirst(id)}, by:{hostNameKey}
+    | filter nameMatches==1
+  ], kind:leftOuter, on:{hostNameKey}, fields:{id_by_name=id}
+// Back to one row per event: every host its IPs resolved to (nulls removed)
+| summarize {ipHostIds=collectDistinct(id_by_ip)},
+    by:{event.id, event.provider, finding.id, object.id, timestamp, dt.security.risk.level, id_by_name}
+| fieldsAdd ipHostIds=arrayRemoveNulls(ipHostIds)
+// IP wins; keep resolved hosts only (unresolved findings cannot be attributed to a host)
+| fieldsAdd hostIds=if(arraySize(ipHostIds)>0, ipHostIds, else:if(isNotNull(id_by_name), array(id_by_name)))
+| expand dt.smartscape_source.id=hostIds
+| filter isNotNull(dt.smartscape_source.id)
+| lookup [ smartscapeNodes HOST | fields id, name, ip ],
+    sourceField:dt.smartscape_source.id, lookupField:id, fields:{host.entity.name=name, host.ip=ip}
+// Dedup AFTER the resolution: a finding reported by several events counts once per host
+| dedup {event.provider, finding.id, object.id, dt.smartscape_source.id}, sort:{timestamp desc}
 | summarize {
-    IP=collectDistinct(host.ip),
+    IP=takeFirst(host.ip),
     Critical=countIf(dt.security.risk.level=="CRITICAL"),
     High=countIf(dt.security.risk.level=="HIGH"),
     Medium=countIf(dt.security.risk.level=="MEDIUM"),
     Low=countIf(dt.security.risk.level=="LOW")
-  }, by:{host.id, `Host name`=host.name}
+  }, by:{host.id=dt.smartscape_source.id, `Host name`=host.entity.name}
 | sort {Critical,direction:"descending"}, {High,direction:"descending"},
        {Medium,direction:"descending"}, {Low,direction:"descending"}
 ```
+
+### Gotchas (host matching by IP, then name)
+
+- **Never join on the raw host name.** Host names are not unique in Smartscape (one name was observed on
+  4 HOST nodes); a plain `left[host.name]==right[name]` join fans a finding out to every host with that
+  name and multiplies the counts. Group `smartscapeNodes HOST` by `lower(name)` and keep only
+  `nameMatches==1`, as above; an ambiguous name stays unresolved.
+- **Expand AND convert the event-side IP.** `expand host.ip | fieldsAdd host.ip=ip(host.ip)` must run
+  before the join, or the IP arm silently matches nothing (a join on the raw field matched 0 of 404 rows).
+- **`host.ip` is a string for some providers and an array for others** (e.g. a string for Tenable, an
+  array for Qualys and CrowdStrike). `expand` handles both and keeps rows where it is null, so name-only
+  findings survive to the name arm.
+- **Pre-filter on both fields.** `isNull(host.ip) and isNull(host.name)` drops only rows that cannot be
+  matched either way; filtering on `host.ip` alone discards every name-only finding. Keep the external-source
+  filter above when the stream is unscoped: Dynatrace-native rows carry `host.name` too and would
+  otherwise be counted again.
+- **Names compare case-insensitively** (`lower()` on both sides). A FQDN versus a short name
+  (`host.example.com` vs `host`) is NOT handled: such a finding stays unresolved rather than guessing a
+  stripping rule.
+- **The name arm is decided per event, not per IP row.** Joining the name onto every expanded IP row
+  would attribute an event with one IP resolving to host A, another IP unresolved and a name matching
+  host B to both hosts. The `summarize` by `event.id` collects the IP-resolved hosts first; the name
+  host is used only when that set is empty. An event whose IPs resolve to several hosts keeps all of them.
 
 ---
 
@@ -292,6 +343,9 @@ when topology misses the entity. For the Dynatrace RVA vulnerabilities of a name
 | Placeholder | Meaning | Example | Where to get it |
 |---|---|---|---|
 | `<entity-name>` | Case-insensitive substring of the entity display name (string, quoted); the same value is used in all five `contains` clauses | `unguard-user-auth` | User prompt, Davis problem, or UI entity name |
+
+Escape `\` and `"` in `<entity-name>` before substituting it into the DQL string literals; a name
+containing other DQL syntax is treated as unresolved, not substituted.
 
 ```dql-template
 fetch security.events, from:now()-24h
@@ -367,7 +421,8 @@ Roll process-level findings up to the process group (no placeholders):
 
 ```dql
 fetch security.events, from:now()-24h
-| filter (product.vendor == "Dynatrace" or event.provider == "Dynatrace") and event.type == "VULNERABILITY_FINDING"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "VULNERABILITY_FINDING"
 | filter isNotNull(dt.smartscape.process)
 | summarize findings=count(), by:{dt.smartscape.process}
 | join [

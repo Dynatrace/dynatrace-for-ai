@@ -9,8 +9,8 @@ external provider compliance findings.
 > **Scope.** SPM has three flavors: KSPM (Kubernetes, DT-native security-analyzer-service), CSPM (cloud
 > posture) and VSPM (VMware posture), the latter two via external/partner integrations. The DQL in this file
 > targets **KSPM**. CSPM/VSPM ride on the same `security.events` table but use the cross-provider `finding.*`
-> namespace, not `compliance.rule.*` — see [all-security-events.md](all-security-events.md) and § External
-> Compliance below. KSPM assesses **Kubernetes resources only** (clusters, nodes, pods, deployments,
+> namespace, not `compliance.rule.*` — see [all-security-events.md](all-security-events.md) and
+> [compliance-external.md](compliance-external.md). KSPM assesses **Kubernetes resources only** (clusters, nodes, pods, deployments,
 > statefulsets, daemonsets, jobs, cronjobs, replicasets, replication controllers): there are no DT-native
 > findings for AWS / Azure / GCP / host / process entities, so "what's our AWS compliance posture?" needs CSPM
 > or another external integration.
@@ -68,12 +68,12 @@ external provider compliance findings.
 
 | Source | `event.type` | Provider filter |
 |---|---|---|
-| Dynatrace KSPM | `COMPLIANCE_FINDING` | `product.vendor=="Dynatrace"` AND `product.name=="Security Posture Management"` AND `compliance.result.status.level != "NOT_RELEVANT"` |
-| External (CSPM/VSPM + other posture tools) | `COMPLIANCE_FINDING` | `filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"` |
+| Dynatrace KSPM | `COMPLIANCE_FINDING` | `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` AND `product.name=="Security Posture Management"` AND `compliance.result.status.level != "NOT_RELEVANT"` |
+| Runecast Analyzer (native by decision, reported apart) | `COMPLIANCE_FINDING` | `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))` AND `product.name == "Runecast Analyzer"` |
+| External (CSPM/VSPM + other posture tools) | `COMPLIANCE_FINDING` | `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` |
 
-The `product.name == "Security Posture Management"` filter is the most precise
-KSPM scope — `product.vendor == "Dynatrace"` alone matches RVA, RAP, and
-Automated Detections too on certain event types.
+KSPM scope = the parenthesized native expression plus the `product.name == "Security Posture Management"` pin (native also matches RVA, RAP, Automated Detections and the source-less Runecast Analyzer integration, which counts as Dynatrace events by decision). **Runecast Analyzer** is a second native compliance product: report it apart, never added to KSPM figures, with the same native expression and `product.name == "Runecast Analyzer"` (the external taxonomy fields in [compliance-external.md](compliance-external.md) describe its rows; it is not in the external result). External compliance = the positive `in(dt.openpipeline.source, ...)` filter on the known ingest sources, never `!=` / `filterOut` of the built-in source; an integration with another source value is missed (find values with `summarize count(), by:{dt.openpipeline.source}` and add them to the list).
+In every query the source condition is the first filter, on its own `| filter` line right after `fetch`.
 
 Use the KSPM 1h latest-scan pipeline only for Dynatrace SPM/Kubernetes
 questions. For AWS / Azure / GCP / PCI / ISO / HIPAA / GDPR and other non-KSPM
@@ -86,9 +86,9 @@ using the external taxonomy (`compliance.standards` / `compliance.policy` /
 | Intent | Section |
 |---|---|
 | "configuration drift" / "newly failing rules" / "new violations vs last week" (DT KSPM) | [§ Week-over-Week Config Drift](#dt-spm-week-over-week-config-drift-newly-failing-rules) — prior-period **anti-join**; a `7d` fetch window or a created-time filter is NOT a substitute |
-| External violations "by standard" / "by framework" | [§ External Compliance](#external-compliance-queries-cspm--vspm--external-posture-tools) — `compliance.standards` is an **array** (Runecast fills only `compliance.standard.short_name`): use the template's `coalesce` + `expand` before `summarize`, otherwise the per-standard breakdown collapses or drops providers |
-| External findings "not present in the previous period" | [§ External Compliance](#external-compliance-queries-cspm--vspm--external-posture-tools) newness anti-join — same anti-join rule as drift |
-| Top failing external rules | [§ External Compliance](#external-compliance-queries-cspm--vspm--external-posture-tools) — group by `compliance.control` / `compliance.policy` (+ expanded standard), not by `finding.title` alone |
+| External violations "by standard" / "by framework" | [compliance-external.md § External Compliance](compliance-external.md#external-compliance-queries-cspm--vspm--external-posture-tools) — `compliance.standards` is an **array** (Runecast fills only `compliance.standard.short_name`): use the template's `coalesce` + `expand` before `summarize`, otherwise the per-standard breakdown collapses or drops providers |
+| External findings "not present in the previous period" | [compliance-external.md § External Compliance](compliance-external.md#external-compliance-queries-cspm--vspm--external-posture-tools) newness anti-join — same anti-join rule as drift |
+| Top failing external rules | [compliance-external.md § External Compliance](compliance-external.md#external-compliance-queries-cspm--vspm--external-posture-tools) — group by `compliance.control` / `compliance.policy` (+ expanded standard), not by `finding.title` alone |
 
 ---
 
@@ -108,17 +108,22 @@ combining Step 1 + Step 2 + a variant extension.**
 ### Step 1 — Base Filter + Latest Scan Join (always identical)
 
 The inner join enriches each finding with the latest scan's `scan.id`, `timestamp`,
-`object.name`, and `object.type` per scanned entity (`object.id`).
+`object.name`, and `object.type` per scanned entity (`object.id`). The `product.name == "Security Posture Management"`
+pin is on **both** sides (findings and scan completions): the native source expression also matches the source-less
+Runecast Analyzer integration, whose rows would otherwise mix into the KSPM counts and Step 2 rule verdicts. When the
+question is about Runecast, substitute `Runecast Analyzer` for the product name on both sides, and report it apart.
 
 ```dql
 fetch security.events, from:now()-1h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "COMPLIANCE_FINDING"
-     AND product.vendor=="Dynatrace"
+     AND product.name == "Security Posture Management"
      AND compliance.result.status.level != "NOT_RELEVANT"
 | join [
     fetch security.events, from:now()-1h
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
-         AND product.vendor == "Dynatrace"
+         AND product.name == "Security Posture Management"
     | sort timestamp asc
     | summarize {
         scan.id = takeLast(scan.id),
@@ -343,8 +348,8 @@ Same pipeline and `${entityIdsOrNames}` as Table 1, with two changes: replace th
 
 **Table 3 — externally ingested misconfigurations / compliance findings** (CSPM/VSPM and other
 external providers on the entity). Do **not** rebuild this — use the
-[External Compliance Queries](#external-compliance-queries-cspm--vspm--external-posture-tools)
-patterns below, scoping the
+[External Compliance Queries](compliance-external.md#external-compliance-queries-cspm--vspm--external-posture-tools)
+patterns, scoping the
 **pre-aggregation** filter to the entity via `object.id` / `dt.smartscape_source.id` /
 `k8s.*` (external rows are raw per-finding; the KSPM `affected_entity.*` arrays do not apply).
 Use `from:now()-24h` (see the window note above). A 0-row result means no external posture tool reported
@@ -397,6 +402,71 @@ record field:
 | fieldsAdd overallPassRate = round(Passed * 100.0 / Rules, decimals: 0)
 ```
 
+### Report rows: native compliance
+
+Building blocks for a report: one row per failing rule-and-object pair in the common row shape of
+[SKILL.md § Report rows](../SKILL.md#report-rows-building-blocks-for-reports) (`Origin`, `Provider`, `Risk`, `Item`, `Title`,
+`finding.id`, `EventId`, `EventTs`, `EntityKey`, `EntityName`, `EntityType`). They cover **all native compliance products in one query**:
+`Provider` is `product.name` (`Security Posture Management`, `Runecast Analyzer`, any other native product that reports), each
+product reported apart and never added to another; a product with no rows is simply absent. `Item` is `compliance.rule.id`,
+`Risk` is `compliance.rule.severity.level` (the filter takes `<risk-levels>` against it). Substitute `<risk-levels>` and
+`<period>`; change nothing else. Compose them with the
+[ranked summary tail](common-patterns.md#ranked-summary-tail).
+
+**New in `<period>`**: rule-and-object pairs `FAILED` in the latest scan of the last hour that were not failing in a
+2-hour slice `<period>` ago (the drift anti-join above, with the latest-scan join in both periods).
+
+```dql-template
+fetch security.events, from:now()-1h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "COMPLIANCE_FINDING" AND compliance.result.status.level == "FAILED"
+| filter in(compliance.rule.severity.level, {<risk-levels>})
+| join [
+    fetch security.events, from:now()-1h
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
+    | sort timestamp asc
+    | summarize { scan.id = takeLast(scan.id) }, by: {object.id}
+  ], on: {scan.id}, prefix:"last_scan."
+| dedup {product.name, object.id, compliance.rule.id}
+| join kind:leftOuter, on:{object.id, compliance.rule.id}, [
+    fetch security.events, from:-<period>, to:-<period>+2h
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "COMPLIANCE_FINDING" AND compliance.result.status.level == "FAILED"
+    | join [
+        fetch security.events, from:-<period>, to:-<period>+2h
+        | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+        | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
+        | sort timestamp asc
+        | summarize { scan.id = takeLast(scan.id) }, by: {object.id}
+      ], on: {scan.id}
+    | dedup {compliance.rule.id, object.id}
+    | fields compliance.rule.id, object.id
+  ]
+| filter isNull(right.object.id)
+| fieldsAdd Origin = "native", Provider = product.name, Risk = compliance.rule.severity.level, Item = compliance.rule.id, Title = compliance.rule.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = object.name, EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+```
+
+**Current**: pairs `FAILED` in the latest scan of the last hour, deduplicated per product, object and rule.
+
+```dql-template
+fetch security.events, from:now()-1h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "COMPLIANCE_FINDING" AND compliance.result.status.level == "FAILED"
+| filter in(compliance.rule.severity.level, {<risk-levels>})
+| join [
+    fetch security.events, from:now()-1h
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
+    | sort timestamp asc
+    | summarize { scan.id = takeLast(scan.id) }, by: {object.id}
+  ], on: {scan.id}, prefix:"last_scan."
+| dedup {product.name, object.id, compliance.rule.id}
+| fieldsAdd Origin = "native", Provider = product.name, Risk = compliance.rule.severity.level, Item = compliance.rule.id, Title = compliance.rule.title, EntityKey = toString(coalesce(dt.smartscape_source.id, object.id)), EntityLinkable = isNotNull(dt.smartscape_source.id), EntityName = object.name, EntityType = coalesce(dt.smartscape_source.type, object.type)
+| fields Origin, Provider, Risk, Item, Title, finding.id, EventId = event.id, EventTs = unixMillisFromTimestamp(timestamp), EntityKey, EntityLinkable, EntityName, EntityType
+```
+
 ---
 
 > **Do not use `scan.result.summary_json`.** `COMPLIANCE_SCAN_COMPLETED` carries this pre-computed blob, but
@@ -427,7 +497,7 @@ appeared in the current scan window.
 ## DT SPM: Week-over-Week Config Drift (newly failing rules)
 
 "What compliance rules are failing **now** that weren't failing a week ago?" Take this hour's
-latest-scan **FAILED** findings and anti-join (outer join + `isNull(right…)`) against the
+latest-scan **FAILED** findings and anti-join (left outer join + `isNull(right…)`) against the
 **FAILED** findings from ~7 days ago. The inner Step-1 scan-join is applied to **both** periods
 so each is deduped to its latest scan. Group on `{object.id, compliance.rule.id}` for the diff.
 
@@ -441,26 +511,30 @@ so each is deduped to its latest scan. Group on `{object.id, compliance.rule.id}
 ```dql
 // This hour's latest scan (Step 1 with a prefix so its fields don't collide)
 fetch security.events, from:now()-1h
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "COMPLIANCE_FINDING"
-     AND product.vendor == "Dynatrace"
      AND product.name == "Security Posture Management"
      AND compliance.result.status.level == "FAILED"
 | join [
     fetch security.events, from:now()-1h
-    | filter event.type == "COMPLIANCE_SCAN_COMPLETED" AND product.vendor == "Dynatrace"
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
+         AND product.name == "Security Posture Management"
     | sort timestamp asc
     | summarize { scan.id = takeLast(scan.id), timestamp = takeLast(timestamp) }, by: {object.id}
   ], on: {scan.id}, prefix:"last_scan."
 // Anti-join the scan from ~7 days ago (same Step-1 latest-scan logic, 30m window)
-| join kind:outer, on:{object.id, compliance.rule.id}, [
+| join kind:leftOuter, on:{object.id, compliance.rule.id}, [
     fetch security.events, from:-7d, to:-7d+30m
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter event.type == "COMPLIANCE_FINDING"
-         AND product.vendor == "Dynatrace"
          AND product.name == "Security Posture Management"
          AND compliance.result.status.level == "FAILED"
     | join [
         fetch security.events, from:-7d, to:-7d+30m
-        | filter event.type == "COMPLIANCE_SCAN_COMPLETED" AND product.vendor == "Dynatrace"
+        | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+        | filter event.type == "COMPLIANCE_SCAN_COMPLETED"
+             AND product.name == "Security Posture Management"
         | sort timestamp asc
         | summarize { scan.id = takeLast(scan.id) }, by: {object.id}
       ], on: {scan.id}
@@ -507,18 +581,23 @@ fetch security.events, from:now()-1h
 
 ```dql
 fetch security.events, from:now()-1h
-| filter event.type == "COMPLIANCE_SCAN_COMPLETED" AND product.vendor == "Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+| filter event.type == "COMPLIANCE_SCAN_COMPLETED" AND product.name == "Security Posture Management"
 | summarize { scanned.objects = countDistinctExact(object.id), clusters = collectDistinct(k8s.cluster.name) }
 | fieldsAdd period = "current (now-1h)"
 | append [
     fetch security.events, from:-7d, to:-7d+30m
-    | filter event.type == "COMPLIANCE_SCAN_COMPLETED" AND product.vendor == "Dynatrace"
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
+    | filter event.type == "COMPLIANCE_SCAN_COMPLETED" AND product.name == "Security Posture Management"
     | summarize { scanned.objects = countDistinctExact(object.id), clusters = collectDistinct(k8s.cluster.name) }
     | fieldsAdd period = "baseline (-7d, 30m)"
   ]
 | fields period, scanned.objects, clusters
 ```
 
+> Both scan queries carry the `Security Posture Management` pin like the drift findings, so Runecast scan completions cannot
+> hide missing KSPM coverage (substitute `Runecast Analyzer` on both sides and every query of the drift template when reporting it).
+>
 > **Rule:** if the baseline row lists fewer clusters than the current row, widen the baseline
 > (`to:-7d+2h`) in **both** prior-period sub-queries of the drift template and say so in the answer;
 > on demo-live the 30m baseline covers 3 of 4 clusters (`demo-kspm` missing) and `to:-7d+2h` covers all 4.
@@ -606,7 +685,7 @@ collapse all per-rule rows into a **single summary row**. This avoids a `by: {Cl
 and lets the final `summarize` include per-severity failure counts in the same query — one query,
 one result row:
 
-Placeholders: `<cluster-name>` — the Kubernetes cluster name as a plain string (`k8s.cluster.name`), e.g. `appsec-ai-test`; list the names with `fetch security.events, from:now()-1h | filter event.type=="COMPLIANCE_FINDING" AND product.vendor=="Dynatrace" | summarize count(), by:{k8s.cluster.name}`. It is a name, not a typed Smartscape id, so no `toSmartscapeId(...)`.
+Placeholders: `<cluster-name>` — the Kubernetes cluster name as a plain string (`k8s.cluster.name`), e.g. `appsec-ai-test`; list the names with `fetch security.events, from:now()-1h | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source)) | filter event.type=="COMPLIANCE_FINDING" | summarize count(), by:{k8s.cluster.name}`. It is a name, not a typed Smartscape id, so no `toSmartscapeId(...)`.
 
 ```dql-snippet
 // Step 1 (as above), then:
@@ -705,8 +784,8 @@ deliberately past 1h:
 
 ```dql
 fetch security.events, from:now()-30d
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter event.type == "COMPLIANCE_FINDING"
-     AND product.vendor == "Dynatrace"
      AND product.name == "Security Posture Management"
      AND compliance.result.status.level == "FAILED"
 | summarize {
@@ -720,30 +799,11 @@ fetch security.events, from:now()-30d
 | limit 50
 ```
 
-**Worked single-rule/object form:** substitute the rule and object when the user
-asks "this rule on this object." `finding.time.created` is a string timestamp, so
-wrap it with `toTimestamp(...)` before `takeMin`, `takeMax`, comparisons, or age
-math.
-
-Placeholders:
-
-- `<RULE_ID>` — SPM rule id (`compliance.rule.id`), e.g. `CIS-83103` or `DORA-67955`. Take it from the per-rule summary (Step 2) or the rule drilldown above.
-- `<OBJECT_ID>` — scanned-object id (`object.id`), a plain string (a GUID such as `21afbe74-12fc-4fdd-a5c5-d01607e378d9` or a classic-style id), not a typed Smartscape id, so no `toSmartscapeId(...)` wrapper. Take it from the `object.id` of the same rule's FAILED rows (Step 1).
-
-```dql-template
-fetch security.events, from:now()-30d
-| filter event.type == "COMPLIANCE_FINDING"
-     AND product.vendor == "Dynatrace"
-     AND product.name == "Security Posture Management"
-     AND compliance.result.status.level == "FAILED"
-| filter compliance.rule.id == "<RULE_ID>" AND object.id == "<OBJECT_ID>"
-| summarize {
-    firstFailedAt = takeMin(toTimestamp(finding.time.created)),
-    lastSeen = takeMax(toTimestamp(finding.time.created)),
-    scans = countDistinctExact(scan.id)
-  }, by: {compliance.rule.id, compliance.rule.title, object.id, object.name}
-| fieldsAdd ageDays = round((toLong(now()) - toLong(firstFailedAt)) / 1000000000.0 / 86400, decimals: 1)
-```
+**One rule on one object** ("this rule on this object"): add `| filter compliance.rule.id == "<RULE_ID>" AND object.id == "<OBJECT_ID>"`
+after the base filter above and drop the `limit`. `<RULE_ID>` is the SPM rule id (`compliance.rule.id`, for example `CIS-83103` or
+`DORA-67955`) from the per-rule summary (Step 2) or the rule drilldown; `<OBJECT_ID>` is the scanned-object id (`object.id`), a plain
+string (a GUID or a classic-style id), not a typed Smartscape id. `finding.time.created` is a string timestamp: wrap it with
+`toTimestamp(...)` before `takeMin`, `takeMax`, comparisons or age math.
 
 > **Bypassing the 1h window is intentional here.** This question is genuinely
 > about history, not snapshot — we want every scan that ever reported FAILED
@@ -752,214 +812,7 @@ fetch security.events, from:now()-30d
 
 ---
 
-## External Compliance Queries (CSPM / VSPM / external posture tools)
-
-```dql
-fetch security.events, from:now()-24h
-| filter event.type == "COMPLIANCE_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
-| fieldsAdd statusNormalized = coalesce(compliance.result.status.level, compliance.status)
-| filterOut statusNormalized == "NOT_RELEVANT"
-| summarize findings=count(), by:{event.provider, product.name, dt.security.risk.level, statusNormalized}
-| sort findings desc
-```
-
-When users ask for "violations", "failed controls", or "misconfigurations",
-filter to `statusNormalized == "FAILED"` only if that field is present. Some
-external providers send findings without a pass/fail status; for those, treat
-each row as a provider-reported finding and group by `finding.title` /
-`finding.type`.
-
-### External compliance taxonomy fields
-
-External `COMPLIANCE_FINDING` rows carry their own taxonomy namespace (distinct from KSPM's
-`compliance.rule.*` / `compliance.standard.*`):
-
-| Field | Shape | Example | Notes |
-|---|---|---|---|
-| `compliance.standards` | **array of string** | `["standards/cis-aws-foundations-benchmark/v/5.0.0"]`, `["Azure CSPM"]` | The standards/benchmarks a finding maps to. `expand` it for per-standard rollups. |
-| `compliance.control` | string | `"S3.8"` | Provider control identifier. |
-| `compliance.policy` | string | _(provider policy name)_ | Present on some providers, absent on others. |
-| `compliance.status` | string | `"PASSED"` / `"FAILED"` | Top-level status; external rows usually leave `compliance.result.status.level` null. |
-| `compliance.requirements` | array **or** `""` | `["CIS AWS Foundations Benchmark v5.0.0/2.1.4.2"]` | Type-inconsistent across providers — surface only, don't build filters/grouping on it. |
-
-**External compliance by standard/framework** (expand the `compliance.standards` array):
-
-```dql
-fetch security.events, from:now()-24h
-| filter event.type == "COMPLIANCE_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
-| fieldsAdd statusNormalized = coalesce(compliance.result.status.level, compliance.status)
-| filterOut statusNormalized == "NOT_RELEVANT"
-| fieldsAdd standardList = coalesce(compliance.standards, array(compliance.standard.short_name)),
-            riskLevel = coalesce(dt.security.risk.level, compliance.rule.severity.level)
-| expand compliance.standard = standardList
-| filter isNotNull(compliance.standard)
-| summarize {
-    Findings=count(),
-    Failed=countIf(statusNormalized == "FAILED"),
-    Critical=countIf(riskLevel == "CRITICAL" AND statusNormalized == "FAILED"),
-    High=countIf(riskLevel == "HIGH" AND statusNormalized == "FAILED"),
-    SampleTitles=collectDistinct(coalesce(finding.title, compliance.rule.title), maxLength: 10),
-    AffectedObjects=countDistinctExact(object.id)
-  }, by:{event.provider, product.name, compliance.standard}
-| sort Critical desc, High desc, Failed desc, Findings desc
-```
-
-> **The standard lives in different fields per provider.** Defender-style CSPM fills the
-> `compliance.standards` array; Runecast fills only `compliance.standard.short_name` (plus
-> `compliance.rule.id` / `.title` / `.severity.level`) and leaves `compliance.standards`,
-> `dt.security.risk.level`, `compliance.control` and `compliance.policy` null. The `coalesce` above
-> covers both; filtering on `compliance.standards` alone silently drops Runecast. Providers with
-> neither field (e.g. AWS Security Hub "Coverage" findings) would be dropped by `isNotNull(compliance.standard)`;
-> use the fallback variant below.
-
-**Discovery — which standard field does each external provider populate?** Run this first when the by-standard
-result lacks a provider you expect, or when the provider set is unknown. One row per provider shows how many
-`COMPLIANCE_FINDING` rows carry `compliance.standards`, `compliance.standard.short_name`, or neither:
-
-```dql
-fetch security.events, from:now()-24h
-| filter event.type == "COMPLIANCE_FINDING"
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
-| summarize {
-    Findings=count(),
-    withStandards=countIf(isNotNull(compliance.standards)),
-    withShortName=countIf(isNotNull(compliance.standard.short_name)),
-    withNeither=countIf(isNull(compliance.standards) and isNull(compliance.standard.short_name))
-  }, by:{event.provider, product.vendor, product.name}
-| sort Findings desc
-```
-
-> **Reading the result.** A provider with `withStandards` or `withShortName` > 0 is covered by the by-standard
-> query (its `coalesce` handles both). A provider whose rows are all `withNeither` is dropped by
-> `isNotNull(compliance.standard)`: report it with the fallback variant below (group by `finding.type` /
-> `finding.title`, no standard column) and state in the answer which providers were grouped that way.
-> `event.provider` can be null (Runecast), so identify providers by `product.name` as well.
-
-**Fallback variant — providers with neither `compliance.standards` nor `compliance.standard.short_name`.**
-Run it in addition to the by-standard query only when a provider is missing from that result. It groups by
-`finding.type` and lists `coalesce(finding.title, compliance.rule.title)` as the sample titles, with the same
-FAILED filter and `riskLevel` coalesce (no `compliance.standard` column exists for these rows):
-
-```dql
-fetch security.events, from:now()-24h
-| filter event.type == "COMPLIANCE_FINDING"
-| filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
-| filter isNull(compliance.standards) and isNull(compliance.standard.short_name)
-| fieldsAdd statusNormalized = coalesce(compliance.result.status.level, compliance.status),
-            riskLevel = coalesce(dt.security.risk.level, compliance.rule.severity.level),
-            findingTitle = coalesce(finding.title, compliance.rule.title)
-| filter statusNormalized == "FAILED"
-| summarize {
-    Failed=count(),
-    Critical=countIf(riskLevel == "CRITICAL"),
-    High=countIf(riskLevel == "HIGH"),
-    SampleTitles=collectDistinct(findingTitle, maxLength: 5),
-    AffectedObjects=countDistinctExact(object.id)
-  }, by:{event.provider, product.name, finding.type}
-| sort Critical desc, High desc, Failed desc
-```
-
-**Top failing controls** — variant: after `filter isNotNull(compliance.standard)` in the by-standard query, keep only
-FAILED rows and group by one coalesced control key. `compliance.control` (Defender-style), `compliance.rule.id`
-(Runecast) and `compliance.policy` are populated per provider, and Runecast has no `dt.security.risk.score`, so the
-sort falls back to `AffectedObjects` (`coalesce(maxScore, 0)` keeps null-score rows from sorting first). The final `limit 10`
-ranks scored providers ahead of Runecast, so for an all-provider answer rank per provider
-(`filter product.name == "<product>"`) instead of relying on one global limit:
-
-```dql-snippet
-// …after `filter isNotNull(compliance.standard)` in the by-standard query, replace summarize + sort with:
-| filter statusNormalized == "FAILED"
-| fieldsAdd control = coalesce(compliance.control, compliance.rule.id, compliance.policy)
-| summarize {
-    Findings=count(),
-    SampleTitles=collectDistinct(coalesce(finding.title, compliance.rule.title), maxLength: 5),
-    maxScore=takeMax(dt.security.risk.score),
-    AffectedObjects=countDistinctExact(object.id)
-  }, by:{event.provider, product.name, compliance.standard, riskLevel, control}
-| sort coalesce(maxScore, 0) desc, AffectedObjects desc
-| limit 10
-```
-
-**Critical/high external compliance findings newly reported in the last 7d (not in the prior 7d):**
-
-```dql
-// This-period findings
-fetch security.events, from:-7d, to:now()
-| filter event.type == "COMPLIANCE_FINDING"
-| filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
-| filter finding.time.created > now()-7d
-| fieldsAdd standardList = coalesce(compliance.standards, array(compliance.standard.short_name)),
-            findingKey = coalesce(compliance.rule.id, finding.id),
-            riskLevel = coalesce(dt.security.risk.level, compliance.rule.severity.level)
-| filter in(riskLevel, array("CRITICAL", "HIGH"))
-// Dedup per finding BEFORE expanding standards (newest row wins) so every mapped standard survives
-| dedup {object.id, findingKey}, sort:{timestamp desc}
-// Anti-join the prior period at finding level: keep only findings absent a week ago
-| join kind:outer, on:{object.id, findingKey}, [
-    fetch security.events, from:-14d, to:-7d
-    | filter event.type == "COMPLIANCE_FINDING"
-    | filterOut event.provider == "Dynatrace" or product.vendor == "Dynatrace"
-    | filter finding.time.created > now()-14d and finding.time.created < now()-7d
-    | fieldsAdd findingKey = coalesce(compliance.rule.id, finding.id)
-    | dedup {object.id, findingKey}
-    | fields object.id, findingKey
-  ]
-| filter isNull(right.findingKey)
-| expand compliance.standard = standardList
-| filter isNotNull(compliance.standard)
-| fieldsAdd control = coalesce(compliance.control, compliance.rule.id, compliance.policy)
-| summarize {
-    Findings=count(),
-    SampleTitles=collectDistinct(coalesce(finding.title, compliance.rule.title), maxLength: 5),
-    maxScore=takeMax(dt.security.risk.score),
-    AffectedObjects=countDistinctExact(object.id)
-  }, by:{event.provider, product.name, compliance.standard, riskLevel, control}
-| sort coalesce(maxScore, 0) desc, AffectedObjects desc, compliance.standard asc, control asc
-```
-
-> **Severity filter is applied to the current period only, before the dedup and join.** It is canonical for the
-> "critical and high" question; for every severity, delete the `| filter in(riskLevel, array("CRITICAL", "HIGH"))` line. The prior-period side
-> stays unfiltered on severity so a finding that merely escalated from MEDIUM to HIGH is not reported as new.
-> `riskLevel` coalesces `compliance.rule.severity.level` so Runecast rows (null `dt.security.risk.level`) are
-> kept. Runecast has no `dt.security.risk.score`, so `coalesce(maxScore, 0)` sorts every Runecast row after all
-> scored rows (on demo-live: 10 Defender rows ahead of 358 Runecast rows). Do **not** append a global `limit` to
-> this result; cap per provider instead (rerun with `filter product.name == "<product>"`; Runecast has a null `event.provider`), otherwise the null-score provider is cut off.
-
-> **Dedup and anti-join are per finding; standards expand last.** `dedup {object.id, findingKey}` after
-> `expand compliance.standard` kept one arbitrary standard row per finding, so a finding mapped to several
-> standards was counted under only one of them. Deduping first (newest row wins via `sort:{timestamp desc}`),
-> anti-joining on `{object.id, findingKey}`, then expanding gives each new finding one row per mapped standard
-> and makes per-standard counts deterministic. A finding is "new" or not as a whole; a standard added to an
-> existing finding does not make it new. (demo-live has only single-standard rows, so totals match the old shape
-> there: Runecast CIS 349, HIPAA 247, PCI DSS 241, GDPR 198, Cyber Essentials 106; Defender Azure CSPM 36.)
-
-> **Anti-join key is `compliance.rule.id`, falling back to `finding.id`.** Runecast mints a new
-> `finding.id` on every scan, so a `finding.id` join would call every finding "new"; Defender-style
-> CSPM has no `compliance.rule.id` but a stable `finding.id`. The coalesced `findingKey` handles both.
-
-### Scoping external compliance to a provider
-
-External compliance findings come from CSPM/VSPM and other ingested posture tools, each with
-its own provider string and standard coverage. To scope to one, use the shared provider pattern
-in [all-security-events.md § Scoping to a Specific Provider](all-security-events.md#scoping-to-a-specific-provider-any-finding-type);
-discover the active providers first (`summarize by {event.provider, product.vendor, product.name}`).
-External standard names populate `compliance.standards` (array) or, for Runecast, `compliance.standard.short_name`; coalesce both (see § External compliance by standard).
-
-### Field caveat — KSPM `compliance.rule.*` vs. external taxonomy
-
-Most external rows (Defender-style CSPM) do **not** populate the KSPM rule/standard fields (`compliance.rule.id`,
-`compliance.rule.title`, `compliance.rule.severity.level`, `compliance.standard.short_name` / `.name`) — they are
-null; Runecast is the exception and fills them. Group, filter and sort by the external taxonomy documented above:
-`compliance.standards` (expand the array; coalesce with `compliance.standard.short_name`), `compliance.policy`,
-`compliance.control`, with `finding.title` / `finding.type` for display. For status, coalesce both fields:
-`coalesce(compliance.result.status.level, compliance.status)`. The KSPM patterns (Steps 1 + 2) are
-**incompatible** with external findings: they require `compliance.rule.*` and the inner join to
-`COMPLIANCE_SCAN_COMPLETED`, which only DT KSPM emits.
-
-For a cross-provider compliance view (DT KSPM + external aggregated by
-`dt.security.risk.level`), see [all-security-events.md](all-security-events.md).
+**External compliance** (CSPM / VSPM / external posture tools: queries, taxonomy fields, by-standard, newness anti-join, provider scoping, report rows) is in [compliance-external.md](compliance-external.md).
 
 ---
 

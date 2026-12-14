@@ -53,7 +53,7 @@ smartscapeNodes "*"
 
 ### Tags and Labels
 
-All cloud tags and Kubernetes labels/annotations are available on nodes via the `tags` field. Use backticks for label keys containing special characters (dots, slashes). For comprehensive Kubernetes label/annotation query patterns, see the [`dt-obs-kubernetes` skill's `labels-annotations` reference](../../../skills/dt-obs-kubernetes/references/labels-annotations.md).
+All cloud tags and Kubernetes labels/annotations are available on nodes via the `tags` field. Use backticks for label keys containing special characters (dots, slashes). For comprehensive Kubernetes label/annotation query patterns, load the `dt-obs-kubernetes` skill and read its `references/labels-annotations.md`.
 
 ## Relationship/Edge Types
 

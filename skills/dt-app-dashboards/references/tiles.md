@@ -89,6 +89,19 @@ metrics (not over time), first convert the timeseries arrays to scalars using
 array functions (`arrayAvg`, `arraySum`, etc.), then use
 `categoricalBarChart`.
 
+**`topList`**: Ranked list of the top values per category, for example the top 3
+domains by request count. The query returns a category string and a numeric
+value, sorted and limited in DQL. It needs no other settings:
+
+```json
+{ "type": "data", "title": "Top 3 domains",
+  "query": "fetch user.events | summarize Requests = count(), by: { url.domain } | sort Requests desc | limit 3 | fields url.domain, Requests",
+  "visualization": "topList",
+  "visualizationSettings": { "autoSelectVisualization": false } }
+```
+
+The accepted field types are not listed here, only this form.
+
 ### Single Value / Gauge
 
 **`singleValue`**: Displays a single metric.
@@ -130,7 +143,7 @@ requirements.
 
 ### Geographic Maps
 
-**`choroplethMap`**: Colored regions on a map.
+**`choropleth`**: Colored regions on a map.
 
 | Slot | Accepted types | Count | Req |
 |------|---------------|-------|-----|

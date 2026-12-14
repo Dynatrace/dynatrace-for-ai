@@ -44,7 +44,11 @@ Verification is a two-stage process:
 |---|---|---|
 | `dt.smartscape_source.id`, `dt.smartscape.host`, or DT-style `object.id` | Direct ID match to `affected_entity.id` or `related_entities.*.ids` from RVA | External provider already emits Dynatrace/Smartscape IDs |
 | `object.type == "CONTAINER_IMAGE"` + `container_image.digest` | `smartscapeNodes CONTAINER` by `container.image.digest`, then container → K8s workload ([identity-mapping.md Path 2](identity-mapping.md#path-2--container-image-digest--container--workloadhost)), then same RVA `related_entities.kubernetes_workloads.ids` (workload `id_classic`, not the name) | Image scanners such as Snyk Container, Inspector, registry scanners |
-| `host.ip` | Expand `host.ip`, join to `smartscapeNodes HOST.ip`, then same RVA `related_entities.hosts.ids` | Host scanners that report IP addresses but no DT entity ID |
+| `host.ip`, then `host.name` | Expand `host.ip`, join to `smartscapeNodes HOST.ip`; fall back to a case-insensitive `host.name` match only for names that identify exactly one HOST; then same RVA `related_entities.hosts.ids` | Host scanners that report IP addresses and/or host names but no DT entity ID |
+
+External rows are selected with a first filter, on its own line, `filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})` (a positive filter on the ingest
+sources; an integration using another source value is missed, so list the values with `summarize count(), by:{dt.openpipeline.source}`
+and add it); the RVA side is the Dynatrace-generated scope `(dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))`.
 
 Report both stages separately: "same CVE found" is weaker than "same CVE found
 and mapped to the same runtime workload/host/entity". If only stage 1 matches,
@@ -68,8 +72,8 @@ inflate `ExternalFindings`.
 
 ```dql
 fetch security.events, from:now()-24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
 | filter isNotNull(vulnerability.references.cve)
 | dedup {event.provider, finding.id, object.id}, sort:{timestamp desc}
 | lookup [
@@ -87,7 +91,7 @@ fetch security.events, from:now()-24h
 | expand cve = vulnerability.references.cve
 | join [
     fetch security.events, from:now()-30m
-    | filter event.provider == "Dynatrace"
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter in(event.type, {"VULNERABILITY_STATE_REPORT_EVENT",
                              "VULNERABILITY_STATUS_CHANGE_EVENT",
                              "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -127,9 +131,20 @@ fetch security.events, from:now()-24h
 
 ## Host/IP verification
 
-Use this path when the external vendor reports host IPs but not DT entity IDs.
-It resolves `host.ip` to a Smartscape HOST and then requires the same host to be
-present in RVA `related_entities.hosts.ids` for the same CVE. Both sides compare **classic**
+Use this path when the external vendor reports host IPs and/or host names but not DT entity IDs.
+It resolves `host.ip` to a Smartscape HOST, falls back to `host.name` when the IP does not resolve,
+and then requires the same host to be present in RVA `related_entities.hosts.ids` for the same CVE.
+
+**Host resolution: IP first, name as fallback.** Some providers (e.g. Tenable) report only `host.name`
+for a share of their findings, so requiring `host.ip` drops them before verification even starts. The name arm
+only accepts a name that identifies **exactly one** HOST (compared case-insensitively): host names are not unique
+in Smartscape (observed: one name on 4 HOST nodes), and a plain name join would verify a finding against
+every host that shares the name. The name arm is decided per event, not per expanded IP row: an event with several
+IPs keeps every host its IPs resolve to, and its name is consulted only when NO IP resolved, so a name never adds a
+second host next to an IP match. When events of one finding resolve to the same host both ways, the IP evidence is kept.
+A verification that rests on `Hostname` evidence is weaker than one resting on `IP`: say which one the answer
+uses (`MatchBasis` column). FQDN versus short-name differences are not handled; a name that differs that way stays
+unresolved rather than guessed. Both sides compare **classic**
 ids: the HOST node contributes `id_classic`, and the RVA side merges a directly affected
 HOST / KUBERNETES_NODE into the host array first (it is not repeated in `related_entities.hosts.ids`;
 see [rva-entity-resolution.md § Host](rva-entity-resolution.md#host)). `ExternalFindings` counts distinct
@@ -137,24 +152,45 @@ see [rva-entity-resolution.md § Host](rva-entity-resolution.md#host)). `Externa
 
 ```dql
 fetch security.events, from:now()-24h
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
-| filter isNotNull(vulnerability.references.cve) AND isNotNull(host.ip)
+| filter isNotNull(vulnerability.references.cve) AND (isNotNull(host.ip) OR isNotNull(host.name))
 | expand cve = vulnerability.references.cve
+| fieldsAdd hostNameKey = lower(host.name)
 | expand host.ip
 | fieldsAdd normalized_ip = ip(host.ip)
 | join [
     smartscapeNodes HOST
     | expand ip
-    | fields host_id = id_classic, host_name = name, normalized_ip = ip
-  ], kind:inner, on:{normalized_ip}, fields:{host_id, host_name}
-| dedup {event.provider, finding.id, object.id, host_id, cve}, sort:{timestamp desc}
+    | fields normalized_ip = ip, id_by_ip = id
+  ], kind:leftOuter, on:{normalized_ip}, fields:{id_by_ip}
+// Name arm: only names that identify exactly one HOST
+| join [
+    smartscapeNodes HOST
+    | fieldsAdd hostNameKey = lower(name)
+    | summarize {nameMatches = count(), id_by_name = takeFirst(id)}, by:{hostNameKey}
+    | filter nameMatches == 1
+  ], kind:leftOuter, on:{hostNameKey}, fields:{id_by_name}
+// Back to one row per event and CVE: every host its IPs resolved to (nulls removed)
+| summarize {ipHostIds = collectDistinct(id_by_ip)},
+    by:{event.id, event.provider, finding.id, finding.title, vulnerability.title, object.id, timestamp, cve, id_by_name}
+| fieldsAdd ipHostIds = arrayRemoveNulls(ipHostIds)
+// IP wins; the name is used only when NO IP of the event resolved
+| fieldsAdd host_ids = if(arraySize(ipHostIds) > 0, ipHostIds, else: if(isNotNull(id_by_name), array(id_by_name))),
+            match_basis = if(arraySize(ipHostIds) > 0, "IP", else: "Hostname"),
+            match_rank = if(arraySize(ipHostIds) > 0, 0, else: 1)
+| expand host_smartscape_id = host_ids
+| filter isNotNull(host_smartscape_id)
+| lookup [ smartscapeNodes HOST | fields id, id_classic, name ],
+    sourceField:host_smartscape_id, lookupField:id, fields:{host_id = id_classic, host_name = name}
+// One row per finding, host and CVE; IP evidence is preferred when events disagree
+| dedup {event.provider, finding.id, object.id, host_id, cve}, sort:{match_rank asc, timestamp desc}
 | fieldsAdd external_key = concat(coalesce(toString(event.provider), ""), "|",
                                   coalesce(toString(finding.id), ""), "|",
                                   coalesce(toString(object.id), ""))
 | join [
     fetch security.events, from:now()-30m
-    | filter event.provider == "Dynatrace"
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter in(event.type, {"VULNERABILITY_STATE_REPORT_EVENT",
                              "VULNERABILITY_STATUS_CHANGE_EVENT",
                              "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
@@ -180,7 +216,8 @@ fetch security.events, from:now()-24h
     ExternalTitles = collectDistinct(coalesce(finding.title, vulnerability.title), maxLength: 10),
     RVAEntities = collectDistinct(rva_entity_name, maxLength: 10),
     RVAComponents = collectDistinct(rva_component, maxLength: 10),
-    RVADisplayIds = collectDistinct(rva_display_id, maxLength: 10)
+    RVADisplayIds = collectDistinct(rva_display_id, maxLength: 10),
+    MatchBasis = collectDistinct(match_basis)
   }, by:{cve, host_id, host_name}
 | sort ExternalFindings desc
 ```
@@ -210,8 +247,8 @@ fan-out over containers and RVA records does not inflate it.
 
 ```dql
 fetch security.events, from:now()-7d
+| filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
 | filter event.type == "VULNERABILITY_FINDING"
-| filterOut event.provider == "Dynatrace" OR product.vendor == "Dynatrace"
 | filter object.type == "CONTAINER_IMAGE"
 | filter isNotNull(container_image.digest) AND isNotNull(vulnerability.references.cve)
 | expand cve = vulnerability.references.cve
@@ -240,7 +277,7 @@ fetch security.events, from:now()-7d
      fields:{runtime_workload_id, runtime_workload_name}
 | join [
     fetch security.events, from:now()-30m
-    | filter event.provider == "Dynatrace"
+    | filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
     | filter in(event.type, {"VULNERABILITY_STATE_REPORT_EVENT",
                              "VULNERABILITY_STATUS_CHANGE_EVENT",
                              "VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})

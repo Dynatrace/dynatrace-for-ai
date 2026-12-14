@@ -47,7 +47,7 @@ field reference, see [data-model.md](data-model.md).
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT","VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
      AND event.level=="ENTITY"
 | dedup {vulnerability.display_id, affected_entity.id}, sort:{timestamp desc}
@@ -59,7 +59,7 @@ fetch security.events, from:now()-30m
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT","VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
      AND event.level=="ENTITY"
 | dedup {vulnerability.display_id, affected_entity.id}, sort:{timestamp desc}
@@ -71,7 +71,7 @@ fetch security.events, from:now()-30m
 
 ```dql
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT","VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
      AND event.level=="ENTITY"
 | dedup {vulnerability.display_id, affected_entity.id}, sort:{timestamp desc}
@@ -256,7 +256,7 @@ reporting-layer merge — don't try to unify the two query shapes upstream.
 ```dql
 // Branch A: DT RVA per entity
 fetch security.events, from:now()-30m
-| filter event.provider=="Dynatrace"
+| filter (dt.openpipeline.source == "built-in-security-events" or isNull(dt.openpipeline.source))
 | filter in(event.type,{"VULNERABILITY_STATE_REPORT_EVENT","VULNERABILITY_STATUS_CHANGE_EVENT","VULNERABILITY_TRACKING_LINK_CHANGE_EVENT"})
      AND event.level=="ENTITY"
 | dedup {vulnerability.display_id, affected_entity.id}, sort:{timestamp desc}
@@ -269,8 +269,8 @@ fetch security.events, from:now()-30m
 | append [
     // Branch B: external per object (sample)
     fetch security.events
+    | filter in(dt.openpipeline.source, {"/platform/ingest/v1/security.events", "data_extraction"})
     | filter event.type=="VULNERABILITY_FINDING"
-    | filterOut event.provider=="Dynatrace" or product.vendor=="Dynatrace"
     | dedup {object.id, vulnerability.id}
     | summarize {
         Critical=countIf(dt.security.risk.level=="CRITICAL"),

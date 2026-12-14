@@ -1,0 +1,8 @@
+python:
+  runtime:
+    module: ${module_name}
+    version:
+      min: "3.14"
+  activation:
+    remote:
+      path: activationSchema.json
