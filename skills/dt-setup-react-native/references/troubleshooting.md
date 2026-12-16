@@ -1,20 +1,7 @@
-# Verification & Troubleshooting
+# Troubleshooting (React Native)
 
-- [Verification Checklist](#verification-checklist)
 - [Sessions Appear but Session Replay Is Missing](#sessions-appear-but-session-replay-is-missing)
 - [No Data After 5 Minutes](#no-data-after-5-minutes)
-
-## Verification Checklist
-
-Run through these steps after completing setup:
-
-1. Run the app: `npm run ios` or `npm run android`
-1. Interact — tap buttons, navigate between screens, trigger network requests
-1. Background or close the app (sessions flush on background/close)
-1. Open Dynatrace console → Experience Vitals → select your mobile app
-1. A user session should appear within 1–2 minutes
-1. Confirm route changes appear as views in the session timeline (if navigation tracking is enabled)
-1. If Session Replay was enabled, confirm a replay is playable for the session (may take a few minutes after the session closes)
 
 ## Sessions Appear but Session Replay Is Missing
 
@@ -26,7 +13,7 @@ Check in order:
 1. Android: `userOptIn true` is set — the build fails with `Property 'userOptIn' must be enabled when Session Replay is used` otherwise
 1. `@dynatrace/react-native-plugin` is 2.349.1 or newer (`npm ls @dynatrace/react-native-plugin`), and `pod install` was re-run on iOS after adding the replay package
 1. `SessionReplay.isEnabled()` returns `true` (it reflects the server-side configuration, not `screenRecordOptedIn`), and with manual startup the privacy call is reached after `Dynatrace.start`
-1. No `SessionReplay.configure(...)` call remains in the app — it is deprecated, has no effect, and does not control Session Replay
+1. The app does not rely on a `SessionReplay.configure(...)` call — it is deprecated, has no effect, and does not control Session Replay. The skill does not add or remove it; if the app contains one, tell the user it does nothing
 1. With `userOptIn: true`, the privacy call uses `DataCollectionLevel.UserBehavior` and `screenRecordOptedIn` set to `true` (required for full Session Replay — omitted or `false` means no recording)
 1. Set `react: { debug: true }` in `dynatrace.config.js` and check the logs — a `Session Replay React Native <version> enabled` line confirms the package started
 1. The Metro cache was reset and both native apps were rebuilt

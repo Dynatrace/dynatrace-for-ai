@@ -4,7 +4,6 @@ Use this reference when `userOptIn: true` is present in `dynatrace.config.js`. W
 
 - [Before Placing the Call](#before-placing-the-call)
 - [Session Replay Consent](#session-replay-consent)
-  - [Remove any existing `SessionReplay.configure(...)` call](#remove-any-existing-sessionreplayconfigure-call)
 - [Placement Options](#placement-options)
 - [Checking Current Privacy Options](#checking-current-privacy-options)
 - [Updating Privacy Options at Runtime](#updating-privacy-options-at-runtime)
@@ -32,7 +31,7 @@ The second argument to `UserPrivacyOptions` is `crashReportingOptedIn`. Default:
 
 **`screenRecordOptedIn` is mandatory for Session Replay.** It must be `true` for full Session Replay to record; if it is omitted (default `false`) or set to `false`, Session Replay does not record. Consent is given only through this flag, never through a `SessionReplay` runtime call.
 
-If the user enabled Session Replay in Step 9, the call must therefore carry `screenRecordOptedIn: true`, and the level must be `DataCollectionLevel.UserBehavior` — replay does not record at `Performance`. If the user wants `Performance`, tell them replay will not record and ask whether to switch.
+If the user enabled Session Replay in Phase 2, the call must therefore carry `screenRecordOptedIn: true`, and the level must be `DataCollectionLevel.UserBehavior` — replay does not record at `Performance`. If the user wants `Performance`, tell them replay will not record and ask whether to switch.
 
 ```ts
 Dynatrace.applyUserPrivacyOptions(
@@ -42,12 +41,7 @@ Dynatrace.applyUserPrivacyOptions(
 
 In a consent-screen flow, set the third argument from the user's actual choice, not a hardcoded `true`; `false` means no replay for that user. If Session Replay was not enabled, omit it (the default is `false`).
 
-### Remove any existing `SessionReplay.configure(...)` call
-
-`SessionReplay.configure(...)` is deprecated and has no effect. Never add it. If the app already contains a `SessionReplay.configure(...)` call, remove it, whatever its parameters (`enabled: true`, `enabled: false`, or anything else). Calling it with `enabled: false` does **not** disable Session Replay, so leaving it suggests a control that does not exist.
-
-- If `SessionReplay` is no longer used in that file after removing the call, remove the unused `SessionReplay` import too (keep it if `setMaskingConfiguration` or other `SessionReplay` APIs are used). Exception: if the installed `@dynatrace/react-native-plugin` does not yet auto-load the replay package (see the `@dynatrace/react-native-session-replay` README), replace the import with the side-effect import `import '@dynatrace/react-native-session-replay';` in the entry file instead of deleting it, otherwise the package never loads.
-- If a `useEffect` (or other wrapper) existed only for that call, remove it and its `useEffect` import if now unused.
+`SessionReplay.configure(...)` is deprecated and has no effect. Never add it.
 
 ## Placement Options
 
@@ -114,4 +108,4 @@ Dynatrace.applyUserPrivacyOptions(
 
 ## After Placing the Call
 
-Apply the chosen placement to the relevant file. Confirm with the user which option they chose so it is reflected in the Step 11 summary.
+Apply the chosen placement to the relevant file. Confirm with the user which option they chose so it is reflected in the Phase 7 summary.

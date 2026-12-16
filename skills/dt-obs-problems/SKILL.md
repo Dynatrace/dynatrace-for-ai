@@ -28,7 +28,7 @@ a mechanism, and it can be wrong. The evidence comes from the expert skills in t
 
 | The request | Start with |
 |---|---|
-| Root cause analysis of one problem | Before You Start, Specific Problem Details, the Routing Table, then Problem-Scoped Checks, and [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md): read it with the first lookup of the problem, it stops by itself when the problem has no log anomaly event |
+| Root cause analysis of one problem | Before You Start, Specific Problem Details and Events of the Problem, the Routing Table, then Problem-Scoped Checks |
 | Whether one entity is healthy, at a given time or now | Before You Start, then [entity-health-check.md](references/entity-health-check.md) |
 | What is failing right now, which problems come first | Active Problem Triage in [impact-analysis.md](references/impact-analysis.md) |
 | Which problem has the largest impact, the worst or biggest problem | Largest Impact in [impact-analysis.md](references/impact-analysis.md) |
@@ -253,7 +253,7 @@ Feature flags rarely create events; the log pattern changes of the entity find t
 
 ### Log Pattern Changes
 
-In a root cause analysis, follow [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md) to find the new, missing or changed log patterns of the entity before you report. Load it in the same round as the first lookup of the problem: it starts with one query for the log anomaly event of the problem and stops when there is none.
+When the events of the problem (see Events of the Problem) include a log anomaly event, follow [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md) to find the new, missing or changed log patterns of its entity before you report.
 
 ### Recurrence
 
@@ -316,6 +316,30 @@ starts with the year and month the problem opened: `P-2610...` opened in October
 last minutes of September). When that month is more than 7 days back, skip the 7-day lookup and
 start at the last day of the month before, here `from:"2026-09-30T00:00:00Z"`. A lookup that
 finds nothing is a wasted call; widen to that date at once instead of trying 14 days, then 30.
+
+### Events of the Problem
+
+A problem is a set of events, and the record above names only their IDs. This query turns them into what was detected,
+by which provider, on which entity and when: the ground every finding of the analysis stands on. Every root cause
+analysis runs it, in the round right after the lookup above and together with the other checks of that round.
+
+`{{from}}` is the `from` of that lookup and `{{event_ids}}` are the values of its `dt.davis.event_ids` field, written out as a
+DQL array, for example `array("-5595987713378763619_1795978680000", "...")`. Do not read the events through a subquery on
+the problem: it can return nothing while the events exist.
+
+```dql-template
+fetch dt.davis.events, from: {{from}}
+| filter in(event.id, {{event_ids}})
+| fieldsAdd is_log_anomaly = contains(toString(event.evidence_type), "LOG") or contains(toString(dt.query), "dt.log.status_per_entity_count")
+| fields event.id, event.name, event.provider, event.evidence_type, event.start, event.end,
+    dt.smartscape_source.id, dt.smartscape_source.type, is_log_anomaly
+| sort event.start asc
+```
+
+Each row says where the evidence for it lives: route `dt.smartscape_source.id` through the Routing Table and collect it
+there. A row with `is_log_anomaly` true was detected on the entity's logs, and its evidence is the log patterns that
+changed: follow [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md) for that entity before you report.
+Do not add the `dt.davis.is_duplicate` filter: the field is empty on events.
 
 ### Affected Entities: Two Field Families
 
@@ -421,6 +445,17 @@ When you use query results as evidence:
   spans, pod events, metric values. If you loaded none, or they returned nothing, the root cause
   rests on the problem's attribution only and has not been confirmed. Quote log lines
   without tokens, passwords or personal data.
+- **An event is not evidence by itself.** It names what was detected, never what happened, so every event you cite
+  carries the data behind it: a failure rate event the failing endpoint and its spans, a log anomaly event
+  (`is_log_anomaly` in Events of the Problem) the log patterns that are new, missing or changed in its window, from
+  [problem-log-pattern-changes.md](references/problem-log-pattern-changes.md). "Error log rate increased by 1.7 %" repeats
+  the detection and leaves the reader without a single line the entity logged.
+- **A log query of your own does not answer a log anomaly event.** A sample of ERROR lines is not the finding; which
+  patterns are new, missing or changed is. An empty result is not proof that the entity logged nothing either: the
+  entity of an event on a Kubernetes deployment is its pods, not the workload name, the window is the event's and not
+  the problem's, and long lines are filtered out. The procedure resolves all three, an ad-hoc query resolves none and
+  returns zero rows while the patterns are there. Until you have run it, write nothing about what the logs do or do not
+  contain, and never report a silent failure on an empty log query.
 - **Use only evidence that belongs to the affected entity.** A log line or metric series counts
   when its entity field matches: `dt.smartscape.<type>` or `dt.smartscape_source.id` (compare
   with `toSmartscapeId("...")`), or the cloud resource ID and region. A keyword or database-name

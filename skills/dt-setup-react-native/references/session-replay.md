@@ -1,8 +1,6 @@
 # Session Replay
 
-Use this reference when the user has chosen to enable Session Replay (Step 9). It needs the Grail startup flags, a recent plugin, the replay package, an Android build flag, and the console capability. Because Session Replay requires opt-in mode, it also needs the runtime consent flag `screenRecordOptedIn: true`, added in Step 10 — see `references/user-opt-in.md`.
-
-If `@dynatrace/react-native-session-replay` is already in `package.json`, only fill in what is missing.
+Use this reference when the user has chosen to enable Session Replay (Phase 2). It needs the Grail startup flags, a recent plugin, the replay package, an Android build flag, and the console capability. Because Session Replay requires opt-in mode, it also needs the runtime consent flag `screenRecordOptedIn: true`, added in Phase 4 — see `references/privacy-opt-in.md`.
 
 - [0 — Requirements](#0--requirements)
 - [1 — Check the Grail startup flags](#1--check-the-grail-startup-flags)
@@ -52,7 +50,7 @@ npm install @dynatrace/react-native-session-replay
 cd ios && pod install && cd ..
 ```
 
-If it is under `devDependencies`, move it to `dependencies` — it is required at runtime, including in release builds. Pods must be reinstalled after adding the package.
+It is required at runtime, including in release builds. Pods must be reinstalled after adding the package.
 
 ## 4 — Android build flag
 
@@ -71,11 +69,11 @@ Why this matters: without the flag the Android build still succeeds and nothing 
 The Android Gradle plugin fails the build when `sessionReplay.enabled true` is set without `userOptIn true` (`Property 'userOptIn' must be enabled when Session Replay is used`). So when the user chose Session Replay:
 
 - `userOptIn` is already `true` on Android: nothing to change.
-- `userOptIn` is `false` or absent: tell the user that Session Replay requires User Opt-In mode, and that the app then collects no data until it calls `applyUserPrivacyOptions(...)` with their consent. If they accept, set `userOptIn true` (Android) and `<key>DTXUserOptIn</key><true/>` (iOS, to keep both platforms in the same privacy mode), re-run `npx instrumentDynatrace`, and treat Step 10 as required. If they decline, treat the answer to Step 9 as no, remove `sessionReplay.enabled true` if it was added, and stop here.
+- `userOptIn` is `false` or absent: tell the user (even if they already consented to it in their message) that Session Replay requires User Opt-In mode, and that the app then collects no data until it calls `applyUserPrivacyOptions(...)` with their consent. If they accept, set `userOptIn true` (Android) and `<key>DTXUserOptIn</key><true/>` (iOS, to keep both platforms in the same privacy mode), re-run `npx instrumentDynatrace`, and treat Phase 4 as required. If they decline, treat the answer to the Session Replay question as no, remove `sessionReplay.enabled true` if it was added, and stop here.
 
 ## 5 — Turn Session Replay on (`screenRecordOptedIn`)
 
-There is no runtime call to enable Session Replay. It records only when the privacy call from Step 10 passes `screenRecordOptedIn: true` (third argument of `UserPrivacyOptions`) with `DataCollectionLevel.UserBehavior`. `userOptIn: true` switches opt-in mode on; `screenRecordOptedIn` is the Session Replay consent within it. If `screenRecordOptedIn` is omitted or `false`, Session Replay does not record. See `references/user-opt-in.md`.
+There is no runtime call to enable Session Replay. It records only when the privacy call from Phase 4 passes `screenRecordOptedIn: true` (third argument of `UserPrivacyOptions`) with `DataCollectionLevel.UserBehavior`. `userOptIn: true` switches opt-in mode on; `screenRecordOptedIn` is the Session Replay consent within it. If `screenRecordOptedIn` is omitted or `false`, Session Replay does not record. See `references/privacy-opt-in.md`.
 
 ```ts
 import { Dynatrace, DataCollectionLevel, UserPrivacyOptions } from '@dynatrace/react-native-plugin';
@@ -85,9 +83,9 @@ Dynatrace.applyUserPrivacyOptions(
 );
 ```
 
-**Do not add `SessionReplay.configure(...)`.** It is deprecated and has no effect. If the app already contains one, remove it (any parameters — `enabled: false` does not disable Session Replay either), plus the `SessionReplay` import and any `useEffect` that existed only for it. Details: `references/user-opt-in.md`.
+**Do not add `SessionReplay.configure(...)`.** It is deprecated and has no effect, and `enabled: false` does not disable Session Replay either.
 
-- With `autoStart: false` (Step 7a), build the configuration with `.withUserOptIn(true)` — Session Replay requires opt-in mode.
+- With `autoStart: false` (manual startup section in `references/configure.md`), build the configuration with `.withUserOptIn(true)` — Session Replay requires opt-in mode.
 - `SessionReplay.isEnabled()` reports the effective state — it reflects the server-side configuration only (it is `false` when the console capability, section 7, is off) and does not reflect `screenRecordOptedIn`.
 - Navigation and `FlatList` / `SectionList` reloads are captured automatically. For another moment, `SessionReplay.trackCustomEvent('User logged in')` is available.
 

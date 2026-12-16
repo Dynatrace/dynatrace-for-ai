@@ -3,94 +3,75 @@ name: dt-setup-flutter
 license: Apache-2.0
 description: >-
   Integrate the Dynatrace Flutter Plugin into a Flutter project — dependency setup, config,
-  SDK bootstrap, navigation tracking, Session Replay, and verification.
+  SDK bootstrap, navigation tracking, Session Replay, and verification. Works on a fresh
+  project only; stops if Dynatrace is already set up.
   Trigger: "add Dynatrace to Flutter", "Flutter plugin setup", "instrument Flutter app",
   "integrate Dynatrace Flutter", "mobile observability Flutter", "dynatrace_flutter_plugin",
   "Flutter session replay", "dynatrace_flutter_plugin_replay".
+  Also use it when the user asks about Dynatrace user actions in a Flutter app.
   Do NOT use for: querying Flutter RUM data (use dt-obs-frontends), non-Flutter mobile setups,
   or Dynatrace server-side configuration.
 ---
 
 # Dynatrace Flutter Plugin Integration Skill
 
-## Prerequisites
+Work through the phases below in order, interacting with the user at each decision point. Read actual project files before suggesting changes — do not assume the current state.
 
-- Flutter SDK installed and `flutter` available on `PATH`
-- An existing Flutter project with a `pubspec.yaml` at the project root
-- A Dynatrace environment with access to Experience Vitals (to obtain `applicationId` and `beaconUrl`, or to download `dynatrace.config.yaml`)
-- Console access to Experience Vitals → Mobile to configure app settings (Data Privacy, Enablement and Cost Control)
-- `dart` CLI available (comes with Flutter SDK; used to run the plugin configuration script)
+> **Scope:** This skill only works on a fresh setup. It does not repair or change an existing Dynatrace setup.
 
-Work through the steps below in order, interacting with the user at each decision point. Read actual project files before suggesting changes — do not assume the current state.
+If the user only asks how user actions work (automatic or manual), or asks for manual user action code, answer from [references/user-actions.md](references/user-actions.md) and do not run the phases below. Change no file, unless the user explicitly asks to add the user action code and says where; then add it only there, as described in that file.
 
-## Step 1 — Check for existing `dynatrace.config.yaml`
+## Phase 1: Detect
 
-Before asking the user anything, check whether `dynatrace.config.yaml` exists at the project root.
+1. Before asking the user anything, check the project for an existing Dynatrace setup, as described in [references/detect.md](references/detect.md#check-for-an-existing-setup). If one is found, tell the user what was found and where, say that this skill only works on a fresh setup, and **stop without changing any file**.
+2. Check the prerequisites and read every minimum version in [references/feature-support.md](references/feature-support.md#minimum-versions): Flutter, Dart, Java, Gradle, AGP, Android `minSdk` and iOS deployment target. If any requirement is not met, **stop** with the message in [references/feature-support.md](references/feature-support.md#when-a-requirement-is-not-met), listing every unmet requirement. Change no file and ask nothing before this check passes. If a version could not be verified, say so in the first message after the checks and continue.
+3. Check for a `dynatrace-mobile-sdk-setup-config` block in the user's message and validate it, as described in [references/configure.md](references/configure.md#setup-prompt). If a value is missing or looks off, ask for it in Phase 2 and never guess.
+4. Check whether `dynatrace.config.yaml` exists at the project root, as described in [references/detect.md](references/detect.md#existing-dynatraceconfigyaml). If it does, use it and run the `userOptIn` check, which decides whether Phase 4 runs. With a setup prompt, compare the file with the prompt and ask before overwriting it. Otherwise obtain it in Phase 3.
+5. Check the project for other monitoring tools, as described in [references/detect.md](references/detect.md#check-for-other-monitoring-tools). Never stop because of a finding.
 
-- **File exists:** Read it, show the `applicationId` and `beaconUrl`, and confirm they match the target environment. If correct, run the `userOptIn` check below and skip to Step 3.
-- **File does not exist:** Proceed to Step 2.
+## Phase 2: Recommend
 
-**`userOptIn` check:**
+Ask every open question in one message: missing or invalid setup prompt values, and Session Replay. Start Phase 3 once every open question is answered.
 
-Inspect the file for `userOptIn` (Android) and `DTXUserOptIn` (iOS).
+With a setup prompt, `DTSessionReplayEnabled` is the Session Replay answer. Do not ask it. Without one, ask the user: **"Do you want to enable Session Replay?"** If they already said so, treat it as yes.
 
-- **Present on both platforms:** Trust the value as-is. If `true`, flag Step 9. If `false`, skip Step 9.
-- **Absent from either platform:** Ask the user: **"Do you have User Opt-In mode enabled or disabled?"** (If unsure: Experience Vitals → Mobile → [Your App] → Settings → Data Privacy.) Add the missing value to the relevant platform(s), then flag Step 9 if the final value is `true`.
+On yes, run the Grail flag check and the opt-in check (sections 1 and 2) in [references/session-replay.md](references/session-replay.md) now, so the answer is final before Phase 4. If `dynatrace.config.yaml` is obtained in Phase 3, run sections 1 and 2 right after obtaining it. Remember the answer — Phase 4 and Phase 5 need it.
 
-## Step 2 — Obtain `dynatrace.config.yaml` (only if Step 1 found no file)
+## Phase 3: Install
 
-Ask the user which approach they prefer:
+### Obtain `dynatrace.config.yaml`
 
-**Option A — Download from console (recommended):**
+Only if Phase 1 found no file, or the user agreed to overwrite it with the setup prompt values.
 
-1. Open their Dynatrace environment
-1. Navigate to: Experience Vitals → New Frontend → Mobile
-1. Enter app name and choose **Flutter** as the platform
-1. On the **Select capability and settings** screen, configure monitoring features (Crash reporting, user action monitoring, Session Replay, etc.). These settings can be changed later via Experience Vitals → [App] → Settings → Enablement and Cost Control.
-1. Download `dynatrace.config.yaml` and place it at the project root (same level as `pubspec.yaml`)
+With a setup prompt, write the file from the base config plus the Grail flags and user opt-in blocks in [references/configure.md](references/configure.md#base-config-always-include), with the prompt values. Never offer Option A or B. Without one, ask the user which approach they prefer:
 
-Once the file is in place, apply the `userOptIn` check from Step 1 and flag Step 9 if needed.
+- **Option A — Download from console (recommended)**
+- **Option B — Provide credentials manually:** collect all required values from the user before creating any files
 
-**Option B — Provide credentials manually:**
-Read `references/config-yaml.md` for the full template and conditional blocks. Collect all required values from the user before creating any files, then apply the `userOptIn` check and flag Step 9 if needed.
+Both options, the full template, and the Grail and userOptIn blocks are in [references/configure.md](references/configure.md). Then apply the [`userOptIn` check](references/configure.md#useroptin-check) and flag Phase 4 if needed. If the user said yes to Session Replay in Phase 2, run sections 1 and 2 of [references/session-replay.md](references/session-replay.md) now.
 
-## Step 3 — Add the dependency
-
-Read `pubspec.yaml` first.
-
-- **Not present:** Run:
-  ```bash
-  flutter pub add dynatrace_flutter_plugin
-  ```
-- **Already under `dependencies`:** No change — proceed to Step 4.
-- **Under `dev_dependencies`:** Remove it from `dev_dependencies`, then run `flutter pub add dynatrace_flutter_plugin`. The plugin is required at runtime, including in release builds.
-
-## Step 4 — Fetch dependencies
-
-If Step 3 ran `flutter pub add`, dependencies are already fetched — skip this step.
-
-Otherwise run:
+### Add the dependency
 
 ```bash
-flutter pub get
+flutter pub add dynatrace_flutter_plugin
 ```
 
-Confirm success before continuing.
+This adds the plugin under `dependencies` (it is required at runtime, including in release builds) and fetches dependencies. Confirm success before continuing.
 
-## Step 5 — Run the Dynatrace configuration script
+### Run the Dynatrace configuration script
 
 ```bash
 dart run dynatrace_flutter_plugin
 ```
 
-This reads `dynatrace.config.yaml` and automatically configures Android Gradle and `ios/Runner/Info.plist`. No manual native file edits are needed.
+This reads `dynatrace.config.yaml` and automatically configures Android Gradle and `ios/Runner/Info.plist`. No manual native file edits are needed. Run it without `--debug`, and never pass the application ID or beacon URL as script arguments.
 
 Common mistakes to flag and correct:
 
 - `flutter pub run dynatrace_flutter_plugin` — wrong, use `dart run dynatrace_flutter_plugin`
 - Manual edits to `build.gradle` / `build.gradle.kts` or `Info.plist` — not needed
 
-## Step 6 — Bootstrap the SDK in `main.dart`
+### Bootstrap the SDK in `main.dart`
 
 Read `lib/main.dart`. Replace `runApp(...)` with `Dynatrace().start(...)`:
 
@@ -107,7 +88,7 @@ void main() {
 - `WidgetsFlutterBinding.ensureInitialized()` is not required by Dynatrace before `start()`, but keep it if your app needs it for other pre-start initialization (for example, plugin or platform setup)
 - Do not `await` `Dynatrace().start()` itself; only use `await` for other app initialization that must complete before calling `start()`
 
-## Step 7 — Add navigation tracking
+### Add navigation tracking
 
 In the root `MaterialApp` or `CupertinoApp`, add `DynatraceNavigationObserver()` to `navigatorObservers`:
 
@@ -125,65 +106,117 @@ CupertinoApp(
 )
 ```
 
-## Step 8 — Session Replay (optional)
+## Phase 4: Privacy opt-in
 
-Ask the user: **"Do you want to enable Session Replay?"** If they already said so, or `dynatrace_flutter_plugin_replay` is already in `pubspec.yaml`, treat it as yes. On no, continue to Step 9.
+**Skip this phase if `userOptIn` was not `true` after Phases 1, 2 and 3.**
 
-Read `references/session-replay.md` for the Grail check, replay package, and console capability. Remember the answer — Step 9 needs it.
+Read [references/privacy-opt-in.md](references/privacy-opt-in.md) for the full guidance on `DataCollectionLevel` (`UserBehavior`, `Performance`, `Off`), `crashReportingOptedIn`, Session Replay consent, and placement options. Ask the user the questions defined there and use their answers — do not choose the level or the crash reporting value yourself. Then apply the call to the relevant file.
 
-## Step 9 — Privacy options call (only if `userOptIn: true`)
+## Phase 5: Features
 
-**Skip this step if `userOptIn` was not set to `true` during Steps 1 or 2.**
+### Session Replay (optional)
 
-Read `references/user-opt-in.md` for the full guidance on `DataCollectionLevel`, `crashReportingOptedIn`, Session Replay consent, and placement options. Ask the user the questions defined there, then apply the call to the relevant file.
+Only if the Session Replay answer from Phase 2 is yes. Read [references/session-replay.md](references/session-replay.md) (sections 3–5) for the replay package, the configuration script re-run, and the console capability.
 
-## Step 10 — HTTP instrumentation (if applicable)
+### HTTP instrumentation (if applicable)
 
-Check `pubspec.yaml` for the `http` package dependency. Separately, search the codebase for `import 'dart:io'` and `HttpClient` usages. If either is present, apply instrumentation:
+Check `pubspec.yaml` for the `http` package and search the codebase for `dart:io` `HttpClient` usages. If either is present, apply the instrumentation in [references/instrumentation-apis.md](references/instrumentation-apis.md). If none are present, note it for when network calls are added.
 
-| Package | Instrumentation |
+### User actions
+
+No setup is needed: taps followed by a web request or navigation, and app starts, are captured automatically. Do not add manual user action code on your own initiative.
+
+## Phase 6: Verify
+
+Run the checks in [references/verify.md](references/verify.md) in order:
+
+1. **Build:** `flutter build` for the chosen platform passes.
+2. **Launch and agent start:** the app launches on a device or simulator and the agent's lines appear in the device log for the launched app's process. This needs debug logging for the checked platform: if it is not already on, turn it on only with the customer's yes, and restore the original setting afterwards.
+3. **First session in the tenant:** this skill cannot read the tenant, so it never reports this step as done. The steps to send and confirm the first session are in the Summary.
+
+Report a step as passed only if you ran it and it passed; otherwise report it as failed or not run, with the reason. On failure, say which step failed and what to do, from [references/verify.md](references/verify.md#when-a-step-fails). With level `Off`, or before consent is given, no session in the tenant is the expected result: say so, and never change the customer's privacy choice. Then give the summary in Phase 7.
+
+## Phase 7: Summary
+
+Before you give the Summary, read the app identifier from [verify.md](references/verify.md#app-id).
+
+Give this Summary, also when a verification step failed or was not run. Use it exactly: same headings, rows, order and wording. Fill only the `<…>` parts and pick one state per row. A check is ✅ passed when you ran it and it passed, ✅ confirmed by you only when the user ran it by hand. Config in app is ✅ passed when the agent check passed, otherwise ➖ not checked. Keep `<your application ID>` as written; never put the real application ID in the query. Reply with only this Summary: no text before it, no lines added inside it, nothing after the Next steps list. Use the docs links exactly as written; never build or guess a link.
+
+Row states:
+
+- Views / navigation: ✅ on when `DynatraceNavigationObserver` was added, else ⚠️ needs setup.
+- Web requests: ✅ on when every `http.Client()` was replaced with `Dynatrace().createHttpClient()`. ⚠️ needs setup for Dio (needs `dynatrace_flutter_plugin_dio`), `dart:io` `HttpClient` (manual timing) or no HTTP client yet.
+- Crash reporting, ANR: ✅ on. With user opt-in on, ✅ only if crash reporting is opted in, else ❌ off.
+- Session Replay: ✅ on with `dynatrace_flutter_plugin_replay` installed, else ❌ off.
+- `<app identifier>`: the identifier from [verify.md](references/verify.md#app-id).
+
+```markdown
+## Dynatrace setup summary
+
+**Project:** <app name> (Flutter)
+
+### Features
+| Feature | State |
 |---|---|
-| `http` | `Dynatrace().createHttpClient()` — replace `http.Client()` at the construction site |
-| `dart:io HttpClient` | Manual timing via `Dynatrace().createWebRequestTiming(...)` — no drop-in wrapper exists |
+| App start | ✅ on / ❌ off |
+| Views / navigation | ✅ on / ⚠️ needs setup |
+| Web requests | ✅ on / ❌ off / ⚠️ needs setup |
+| Crash reporting | ✅ on / ❌ off |
+| ANR | ✅ on / ❌ off |
+| User actions (automatic) | ✅ on / ❌ off |
+| User interactions | set in Dynatrace |
+| Session Replay | ✅ on / ❌ off |
+| Session Replay for crashes | set in Dynatrace |
+| User opt-in (privacy) | ✅ on / ❌ off |
 
-`createHttpClient()` accepts an optional `client:` parameter to wrap an existing client instance. Find every `http.Client()` construction site in the project and replace it with `Dynatrace().createHttpClient()`.
+### Verification
+| Check | Result |
+|---|---|
+| Build | ✅ passed / ❌ failed / ✅ confirmed by you / ➖ not run (<why>) |
+| Config in app | ✅ passed / ❌ failed / ✅ confirmed by you / ➖ not checked |
+| Agent started | ✅ passed / ❌ failed / ✅ confirmed by you / ➖ not run (<why>) |
+| First session | see "Check your first session" |
 
+### Support and limitations
+- Other monitoring tools: none found / found: <tool>. Running another monitoring tool alongside Dynatrace isn't recommended.
+- Full list: https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/flutter/id-02-support-and-limitations
 
-If none are present, note it for when network calls are added.
+### Check your first session
+In the running app:
+1. Tap a few buttons or controls.
+2. Navigate to another screen and back.
+3. Send the app to the background, then open it again. This sends the session.
 
-## Step 11 — Post-setup summary
+Data can take a few minutes to appear. Then, in a Notebook, run (take the application ID from the frontend's instrumentation settings in Experience Vitals):
 
-Confirm to the user what is active:
+    fetch user.events
+    | filter dt.rum.instrumentation.id == "<your application ID>"
 
-**Enabled by default** (when `userOptIn` is `false` or absent):
+If you don't have the application ID at hand, filter by the app identifier instead:
 
-- ✅ Crash reporting
-- ✅ User action tracking
-- ✅ Network monitoring
-- ✅ Lifecycle monitoring
-- ✅ Auto-start
+    fetch user.events
+    | filter app.bundle == "<app identifier>"
 
-> When `userOptIn: true`, all data collection — including crash reporting — is gated on the `applyUserPrivacyOptions(...)` call.
+Or in Experience Vitals: Overview > Mobile > select <app name>.
 
-**Configured during this setup:**
+If nothing shows up and user opt-in is on: no data arrives until the app runs the consent call.
 
-- Privacy mode: [userOptIn: true — consent call added / opt-out (SDK default)]
-- Navigation tracking: [DynatraceNavigationObserver added]
-- Session Replay: [package added, console capability confirmed, screenRecordOptedIn set if opt-in / not enabled]
-- HTTP instrumentation: [applied / not applicable yet]
+More about DQL: https://docs.dynatrace.com/docs/platform/grail/dynatrace-query-language/dql-guide
 
-## Step 12 — Verification
+### Next steps
+<only the lines below that apply; add no others:>
+- <consent call: where to add it> Docs: https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/flutter/id-04-privacy-and-data-collection
+- <each "needs setup" row: the step> Docs: <https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/flutter/id-05-app-performance or https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/flutter/id-06-web-request-performance>
+- User interactions: check it in Experience Vitals > frontend settings.
+- <only when Session Replay is off: Session Replay for crashes has no effect while Session Replay is off>
+- <only when detect.md gives an action for the tool found: that action>
+- Ask me about manual user actions, custom events or other APIs if you need more than automatic capture. Docs: https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/flutter/id-10-user-actions, https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/flutter/id-03-configuration
+```
 
-Read `references/verification.md` and show the user the verification checklist. If no data appears after 5 minutes, work through the troubleshooting steps in that file.
+### Check user actions
 
-## Reference Files
+If the user asks how to check their user actions, give [Check user actions](references/user-actions.md#check-user-actions). Never show it otherwise.
 
-- `references/config-yaml.md` — Full `dynatrace.config.yaml` template with Grail and userOptIn conditional blocks
-- `references/user-opt-in.md` — `applyUserPrivacyOptions` guidance, `DataCollectionLevel` options, Session Replay consent, placement options
-- `references/session-replay.md` — Session Replay setup: Grail check, replay package, console capability
-- `references/verification.md` — Post-setup verification checklist and troubleshooting
+## Phase 8: Troubleshooting
 
-## External References
-
-- [dynatrace_flutter_plugin on pub.dev](https://pub.dev/packages/dynatrace_flutter_plugin) — package changelog, API docs, and latest version
-- [Dynatrace Flutter Installation Docs](https://docs.dynatrace.com/docs/observe/digital-experience/new-rum-experience/mobile-frontends/flutter/id-01-initial-setup) — initial setup docs
+If a verification step fails, or data is expected under the chosen privacy settings but none appears after a few minutes, or sessions appear but Session Replay is missing, work through the checks in [references/troubleshooting.md](references/troubleshooting.md) in order. No data because the customer chose level `Off` is not a fault to fix.
