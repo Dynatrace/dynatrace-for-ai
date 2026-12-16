@@ -6,74 +6,73 @@ description: >-
   dependency setup, dynatrace.config.js, Babel registration, npx instrumentation,
   navigation tracking, Session Replay, user privacy options, and verification. Handles both bare
   React Native and Expo (babel-preset-expo) Babel configuration automatically.
-  Trigger: "add Dynatrace to React Native", "React Native plugin setup", "instrument React Native app",
+  Use when the user says: "add Dynatrace to React Native", "React Native plugin setup", "instrument React Native app",
   "integrate Dynatrace RN", "mobile observability React Native", "react-native-plugin",
   "dynatrace react native", "add Dynatrace to Expo", "instrument Expo app", "Dynatrace Expo setup",
   "React Native session replay", "react-native-session-replay", "enable session replay in React Native".
+  Also use it when the user asks about Dynatrace user actions in a React Native app.
   Do NOT use for: querying RN RUM data (use dt-obs-frontends), non-React Native mobile setups,
   or Dynatrace server-side configuration.
 ---
 
 # Dynatrace React Native Plugin Integration Skill
 
-## Prerequisites
+This skill integrates the Dynatrace React Native Plugin (and optionally Session Replay) into a React Native or Expo project — from zero to first event.
 
-- Node.js 16.0+ and npm available on `PATH`
-- An existing React Native project (v0.62+, React 16.11+) or Expo project (v44+) with a `package.json` at the project root
-- `android/` and `ios/` platform folders present (Expo managed workflow requires `npx expo prebuild` first)
-- Android: minSdk 23+, Android Gradle plugin and Gradle 8.1.1+, Java 17, Kotlin 2.0.21 — see the plugin README's Kotlin compatibility note if the build fails on Kotlin metadata
-- iOS: deployment target 15+
-- A Dynatrace environment with access to Experience Vitals (to obtain `applicationId` and `beaconUrl`, or to download `dynatrace.config.js`)
-- Console access to Experience Vitals → Mobile to configure app settings (Data Privacy, Enablement and Cost Control)
-- macOS with CocoaPods for iOS builds
+Use this skill when:
 
-Work through the steps below in order, interacting with the user at each decision point. Read actual project files before suggesting changes — do not assume the current state.
+- The user wants to add Dynatrace monitoring to their React Native or Expo app
+- The user asks to integrate, install, or set up the Dynatrace React Native Plugin
+- The user wants to enable Session Replay in a React Native app
 
-## Step 1 — Check for existing `dynatrace.config.js`
+Work through the phases below in order, interacting with the user at each decision point. Read actual project files before suggesting changes — do not assume the current state.
 
-Before asking the user anything, check whether `dynatrace.config.js` exists at the project root.
+If the user asks for something outside this setup (querying React Native RUM data, a non-React Native mobile app, or Dynatrace server-side configuration), say that it is outside this setup procedure, name `dt-obs-frontends` for RUM data, and do not start the phases.
 
-- **File exists:** Read it, show the `applicationId` and `beaconUrl`, and confirm they match the target environment (with manual startup, `autoStart: false`, they are intentionally absent — see Step 7a). If correct, run the `userOptIn` check below and skip to Step 3 (config is already present — Step 2 is not needed). A config downloaded from the console ships with `react.debug: true` and `DTXLogLevel` `ALL` — mention that debug logging should be removed before a production build.
-- **File does not exist:** Proceed to Step 2.
+If the user only asks how user actions work (automatic or manual), or asks for manual user action code, answer from [references/user-actions.md](references/user-actions.md): do not run the phases below and change no file. Show the example and let the user place it.
 
-**`userOptIn` check:**
+## Phase 1: Detect
 
-Inspect the file for `userOptIn` (Android block) and `DTXUserOptIn` (iOS block).
+1. Find the project root and check for a monorepo, and check where `dynatrace.config.js` lies. See [references/detect.md](references/detect.md#check-the-project-location).
+2. Check the project for an existing Dynatrace setup. If one is found, tell the user what was found and where, say that this skill only works on a fresh setup, and stop without changing any file. See [references/detect.md](references/detect.md#check-for-an-existing-setup).
+3. Check the versions in [references/feature-support.md](references/feature-support.md) before changing any file. If any is below the minimum, tell the user the version found, the minimum and what to update, and stop; Kotlin is the exception: warn and continue. If one cannot be determined, say it could not be verified and continue. See [references/feature-support.md](references/feature-support.md#when-a-requirement-is-not-met). In an Expo project with no `android/` and `ios/` folders, their versions cannot be read yet: run `npx expo prebuild` now, as the first change and before step 4, then check the Android and iOS rows. Nothing else is written before this check, so a stop leaves only the generated `android/` and `ios/` folders.
+4. Look for the Experience Vitals prompt config block in the user's message and validate it. If it is present, use its values instead of asking, and ask only for keys that are missing or invalid. See [references/detect.md](references/detect.md#check-for-the-experience-vitals-prompt-config).
+5. Before asking the user anything else, check whether `dynatrace.config.js` exists at the project root. It is input, not an existing setup.
 
-- **Present on both platforms:** Trust the value as-is. If `true`, flag Step 10. If `false`, skip Step 10 unless the user later chooses Session Replay in Step 9, which requires switching opt-in on.
-- **Absent from either platform:** Ask the user: **"Do you have User Opt-In mode enabled or disabled?"** (If unsure: Experience Vitals → Mobile → [Your App] → Settings → Data Privacy.) Add the missing value to the relevant platform(s), then flag Step 10 if the final value is `true`.
+   - **File exists:** Read it, show the `applicationId` and `beaconUrl`, and confirm they match the target environment. If the user already confirmed them in their message, do not show the values and do not ask again. If correct, run the `userOptIn` check and skip obtaining the config in Phase 3.
+   - **File does not exist:** Obtain it in Phase 3.
 
-## Step 2 — Obtain `dynatrace.config.js` (only if Step 1 found no file)
+6. Check the project for other monitoring tools, as described in [references/detect.md](references/detect.md#check-for-other-monitoring-tools). Never stop because of a finding.
 
-Ask the user which approach they prefer:
+The `userOptIn` / `DTXUserOptIn` check decides whether Phase 4 runs. See [references/detect.md](references/detect.md#check-for-dynatraceconfigjs).
 
-**Option A — Download from console (recommended):**
+## Phase 2: Recommend
 
-1. Open their Dynatrace environment
-1. Navigate to: Experience Vitals → New Frontend → Mobile
-1. Enter app name and choose **React Native** as the platform
-1. On the **Select capability and settings** screen, configure monitoring features (crash reporting, user action monitoring, Session Replay, etc.). These settings can be changed later via Experience Vitals → [App] → Settings → Enablement and Cost Control.
-1. Download `dynatrace.config.js` and place it at the project root (same level as `package.json`)
+**Prompt mode:** don't ask. Session Replay is on if `DTSessionReplayEnabled` or `DTSessionReplayForCrashesEnabled` is `true`. If Session Replay is on and `DTUserOptInMode` is `false`, explain that Session Replay needs User Opt-In mode, then ask whether to turn opt-in mode on or drop Session Replay. Never change either value silently.
 
-Once the file is in place, apply the `userOptIn` check from Step 1 and flag Step 10 if needed.
+Without the prompt, ask the user: **"Do you want to enable Session Replay?"** If they already said so, treat it as yes.
 
-**Option B — Provide credentials manually:**
-Read `references/config-js.md` for the full template and conditional blocks. Collect all required values from the user before creating any files, then apply the `userOptIn` check and flag Step 10 if needed.
+On yes, and if a config exists with `userOptIn` `false`, switch opt-in on now with the user's consent (section 4 of [references/session-replay.md](references/session-replay.md); skip its `npx instrumentDynatrace` re-run, Phase 3 runs it). If the config is obtained in Phase 3, apply section 4 right after obtaining it, so the answer is final before Phase 4. Remember the answer — Phase 4 and Phase 5 need it.
 
-## Step 3 — Install the plugin
+## Phase 3: Install
 
-Read `package.json` first.
+Details for every item are in [references/configure.md](references/configure.md).
 
-- **Not present:** Run:
-  ```bash
-  npm install @dynatrace/react-native-plugin
-  ```
-- **Already under `dependencies`:** No change needed.
-- **Under `devDependencies`:** Remove it and run `npm install @dynatrace/react-native-plugin`. The plugin is required at runtime including in release builds.
+### Obtain `dynatrace.config.js`
 
-Note: `npm install` alphabetically sorts the `dependencies` object in `package.json`. Existing entries may appear reordered after this step — this is expected npm behavior, not an error.
+Only if Phase 1 found no file. In prompt mode, write it from the template with the prompt values and never offer the console download ([references/config-js.md](references/config-js.md#from-the-experience-vitals-prompt)). Without the prompt, ask the user whether to download it from the console (recommended) or to provide credentials manually (template: [references/config-js.md](references/config-js.md)). See [references/configure.md](references/configure.md#obtain-dynatraceconfigjs-only-if-no-file-was-found). Then apply the `userOptIn` check and flag Phase 4 if needed. If the user said yes to Session Replay in Phase 2, apply section 4 of [references/session-replay.md](references/session-replay.md) now.
 
-## Step 4 — Install iOS pods (macOS only)
+### Install the plugin
+
+Run:
+
+```bash
+npm install @dynatrace/react-native-plugin
+```
+
+The plugin is required at runtime, including in release builds.
+
+### Install iOS pods (macOS only)
 
 If on macOS and targeting iOS, run:
 
@@ -81,250 +80,132 @@ If on macOS and targeting iOS, run:
 cd ios && pod install && cd ..
 ```
 
-Confirm success before continuing. CocoaPods must be installed (`gem install cocoapods` if missing). If the Session Replay package is added later (Step 9), run `pod install` again.
+### Register Babel plugin and JSX runtime
 
-## Step 5 — Register Babel plugin in `babel.config.js`
+For Expo, first make sure `babel-preset-expo` can be found from the project root ([details](references/configure.md#expo-only-make-sure-babel-preset-expo-can-be-found)). Then register `BabelPluginDynatrace` in `babel.config.js` ([details](references/configure.md#register-babel-plugin)), then register the JSX runtime for the project's preset, Expo or bare React Native ([details](references/configure.md#register-jsx-runtime)).
 
-Read `babel.config.js`. Append `BabelPluginDynatrace` to the `plugins` array, **just before** `react-native-reanimated/plugin` if that plugin is present (reanimated must always be last):
-
-```js
-module.exports = {
-  presets: ['module:@react-native/babel-preset'],
-  plugins: [
-    // ... existing plugins ...
-    '@dynatrace/react-native-plugin/instrumentation/BabelPluginDynatrace',
-    // react-native-reanimated/plugin goes here if present — must stay last
-  ],
-};
-```
-
-- If the plugins array already contains `'@dynatrace/react-native-plugin/instrumentation/BabelPluginDynatrace'`: skip this step.
-- If the project already configures `metro.config.js` with `babelTransformerPath: '@dynatrace/react-native-plugin/lib/dynatrace-transformer'`: that is the legacy Metro transformer approach — auto-instrumentation is already handled; skip this step and Step 6.
-
-Common mistakes to flag and correct:
-
-- Placing the plugin in `presets` instead of `plugins`
-- Placing `BabelPluginDynatrace` after `react-native-reanimated/plugin` — reanimated must always be the absolute last plugin
-
-## Step 6 — Register JSX runtime in `babel.config.js`
-
-Read `babel.config.js` and determine which preset the project uses — this controls how the JSX runtime is registered.
-
-### Expo (`babel-preset-expo`)
-
-If `babel-preset-expo` appears in `presets`, set `jsxImportSource` **on the preset itself**. Do not add a separate `@babel/plugin-transform-react-jsx` plugin — Expo's preset already owns the JSX transform, and stacking a second JSX plugin over it breaks the instrumentation.
-
-```js
-module.exports = function (api) {
-  api.cache(true);
-  return {
-    presets: [
-      ['babel-preset-expo', {
-        jsxRuntime: 'automatic',
-        jsxImportSource: '@dynatrace/react-native-plugin',
-      }],
-    ],
-    plugins: [
-      '@dynatrace/react-native-plugin/instrumentation/BabelPluginDynatrace',
-      'react-native-reanimated/plugin',  // stays last
-    ],
-  };
-};
-```
-
-- If `babel-preset-expo` already has `jsxImportSource: '@dynatrace/react-native-plugin'`: no change needed.
-- If a different `jsxImportSource` is already set: replace it with `'@dynatrace/react-native-plugin'`.
-- Remove any existing `@babel/plugin-transform-react-jsx` plugin entry — it must not coexist with the preset-level `jsxImportSource` on `babel-preset-expo`.
-
-### Bare React Native (`@react-native/babel-preset` or `metro-react-native-babel-preset`)
-
-For metro 0.72.0+ (React Native 0.71+), add `@babel/plugin-transform-react-jsx` with the Dynatrace `importSource` **before** `BabelPluginDynatrace` in the plugins array:
-
-```js
-module.exports = {
-  presets: [
-    ['module:@react-native/babel-preset', { unstable_transformProfile: 'hermes-stable' }],
-  ],
-  plugins: [
-    ['@babel/plugin-transform-react-jsx', {
-      runtime: 'automatic',
-      importSource: '@dynatrace/react-native-plugin',
-    }],
-    '@dynatrace/react-native-plugin/instrumentation/BabelPluginDynatrace',
-    'react-native-reanimated/plugin',  // stays last
-  ],
-};
-```
-
-The required plugin order is:
-
-1. `@babel/plugin-transform-react-jsx` (JSX runtime — first)
-1. `BabelPluginDynatrace` (auto-instrumentation — before reanimated)
-1. `react-native-reanimated/plugin` (must be absolutely last)
-
-- If the project already has `@babel/plugin-transform-react-jsx` with `importSource: '@dynatrace/react-native-plugin'`: no change needed.
-- If a different `importSource` is set: replace it with `'@dynatrace/react-native-plugin'`.
-
-After any Babel change, reset Metro cache on next build:
-
-```bash
-npx react-native start --reset-cache
-```
-
-## Step 7 — Run `npx instrumentDynatrace`
+### Run `npx instrumentDynatrace`
 
 ```bash
 npx instrumentDynatrace
 ```
 
-This reads `dynatrace.config.js` and automatically configures Android `build.gradle` and iOS `Info.plist`. **Must be re-run whenever `dynatrace.config.js` changes.**
+Re-run it whenever `dynatrace.config.js` changes. Common mistakes and the Expo prebuild case: [references/configure.md](references/configure.md#run-npx-instrumentdynatrace).
 
-Common mistakes to flag and correct:
+### Manual SDK startup (only if `autoStart: false`)
 
-- Skipping this step after changing `dynatrace.config.js`
-- Using `react-native instrument-dynatrace` — same effect but deprecated for RN 0.70+
-- Manual edits to `build.gradle` or `Info.plist` — not needed, the script handles it
+Skip this if `autoStart` is `true` or absent in `dynatrace.config.js`. Otherwise follow [references/configure.md](references/configure.md#manual-sdk-startup-only-if-autostart-false) and re-run `npx instrumentDynatrace`.
 
-If `android/` and `ios/` folders exist but automatic plist discovery fails, pass explicit paths:
+## Phase 4: Privacy opt-in
 
-```bash
-npx instrumentDynatrace plist=ios/YourApp/Info.plist
+**Skip this phase if `userOptIn` was not `true` after Phases 1, 2 and 3.**
+
+Read [references/privacy-opt-in.md](references/privacy-opt-in.md) for the guidance on `DataCollectionLevel`, `crashReportingOptedIn`, Session Replay consent, and placement options. Ask the user the questions defined there, then apply the `applyUserPrivacyOptions(...)` call to the relevant file.
+
+## Phase 5: Features
+
+### Navigation tracking
+
+If `@react-navigation/native` is in `package.json`, enable `react.navigation` in `dynatrace.config.js` and re-run `npx instrumentDynatrace`. See [references/navigation.md](references/navigation.md).
+
+### Session Replay (optional)
+
+Only if the Session Replay answer from Phase 2 is yes. Follow [references/session-replay.md](references/session-replay.md) for the Grail flags, plugin version check, package install, Android config flag, the `screenRecordOptedIn` requirement, masking, and console capability.
+
+**Session Replay requires `userOptIn: true` and `screenRecordOptedIn: true`** (omitted or `false` means no recording; never add `SessionReplay.configure(...)` — it is deprecated and has no effect). The Android Gradle plugin also fails the build if `sessionReplay.enabled true` is set without `userOptIn`.
+
+## Phase 6: Verify
+
+Follow [references/verify.md](references/verify.md) in this order. Report a step as passed only if you ran it and it passed.
+
+1. **Installed.** Check that the plugin, the Babel plugin and the native configuration are in place and match `dynatrace.config.js`.
+2. **Build.** Build the app on a platform that is available.
+3. **Launch and agent.** Run the app on a device, emulator or simulator and check in the log that the agent started. Ask the customer first, because the JavaScript indicators need debug logging, which must be off in production, and only turn it on after a yes. Remove it afterwards.
+4. **First session in the tenant.** This skill cannot check it. The steps to send and confirm the first session are in the Summary.
+
+On a failed step, stop the checks, but still remove debug logging. Say which step failed and what to do, using the table in [references/verify.md](references/verify.md#when-a-step-fails). If no data appears after 5 minutes, go to Phase 8.
+
+## Phase 7: Summary
+
+Before you give the Summary, read the app identifier of the platform you ran: `applicationId` in `android/app/build.gradle(.kts)` or `PRODUCT_BUNDLE_IDENTIFIER` in `ios/<App>.xcodeproj/project.pbxproj`.
+
+Give this Summary, also when a verification step failed or was not run. Use it exactly: same headings, rows, order and wording. Fill only the `<…>` parts and pick one state per row. A check is ✅ passed when you ran it and it passed, ✅ confirmed by you only when the user ran it by hand. Config in app is check 3 in [verify.md](references/verify.md#check-what-is-installed); ➖ not checked with `autoStart: false`. Keep `<your application ID>` as written; never put the real application ID in the query. Reply with only this Summary: no text before it, no lines added inside it, nothing after the Next steps list. Use the docs links exactly as written; never build or guess a link.
+
+Row states:
+
+- Views / navigation: ✅ on when `react.navigation` is on and the app uses `@react-navigation` 5.x to 7.x. ⚠️ needs setup otherwise (views need `Dynatrace.startView(...)`).
+- Web requests: ✅ on for `fetch`, `XMLHttpRequest` and libraries built on them. ⚠️ needs setup for other HTTP clients.
+- Crash reporting, ANR: ✅ on. With user opt-in on, ✅ only if crash reporting is opted in, else ❌ off.
+- Session Replay: ✅ on with `@dynatrace/react-native-session-replay` installed, else ❌ off.
+- `<app identifier>`: the Android `applicationId` or iOS bundle identifier of the platform you ran.
+
+```markdown
+## Dynatrace setup summary
+
+**Project:** <app name> (React Native)
+
+### Features
+| Feature | State |
+|---|---|
+| App start | ✅ on / ❌ off |
+| Views / navigation | ✅ on / ⚠️ needs setup |
+| Web requests | ✅ on / ❌ off / ⚠️ needs setup |
+| Crash reporting | ✅ on / ❌ off |
+| ANR | ✅ on / ❌ off |
+| User actions (automatic) | ✅ on / ❌ off |
+| User interactions | set in Dynatrace |
+| Session Replay | ✅ on / ❌ off |
+| Session Replay for crashes | set in Dynatrace |
+| User opt-in (privacy) | ✅ on / ❌ off |
+
+### Verification
+| Check | Result |
+|---|---|
+| Build | ✅ passed / ❌ failed / ✅ confirmed by you / ➖ not run (<why>) |
+| Config in app | ✅ passed / ❌ failed / ✅ confirmed by you / ➖ not checked |
+| Agent started | ✅ passed / ❌ failed / ✅ confirmed by you / ➖ not run (<why>) |
+| First session | see "Check your first session" |
+
+### Support and limitations
+- Other monitoring tools: none found / found: <tool>. Running another monitoring tool alongside Dynatrace isn't recommended.
+- Full list: https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/react-native/id-02-support-and-limitations
+
+### Check your first session
+In the running app:
+1. Tap a few buttons or controls.
+2. Navigate to another screen and back.
+3. Send the app to the background, then open it again. This sends the session.
+
+Data can take a few minutes to appear. Then, in a Notebook, run (take the application ID from the frontend's instrumentation settings in Experience Vitals):
+
+    fetch user.events
+    | filter dt.rum.instrumentation.id == "<your application ID>"
+
+If you don't have the application ID at hand, filter by the app identifier instead:
+
+    fetch user.events
+    | filter app.bundle == "<app identifier>"
+
+Or in Experience Vitals: Overview > Mobile > select <app name>.
+
+If nothing shows up and user opt-in is on: no data arrives until the app runs the consent call.
+
+More about DQL: https://docs.dynatrace.com/docs/platform/grail/dynatrace-query-language/dql-guide
+
+### Next steps
+<only the lines below that apply; add no others:>
+- <consent call: where to add it> Docs: https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/react-native/id-04-privacy-and-data-collection
+- <each "needs setup" row: the step> Docs: <https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/react-native/id-05-app-performance or https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/react-native/id-06-web-request-performance>
+- User interactions: check it in Experience Vitals > frontend settings.
+- <only when Session Replay is off: Session Replay for crashes has no effect while Session Replay is off>
+- <only when detect.md gives an action for the tool found: that action>
+- Ask me about manual user actions, custom events or other APIs if you need more than automatic capture. Docs: https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/react-native/id-10-user-actions, https://docs.dynatrace.com/docs/observe/digital-experience/rum/mobile-frontends/react-native/id-03-configuration
 ```
 
-**Expo only:** If `android/` and `ios/` folders do not yet exist, run `npx expo prebuild` first, then re-run `npx instrumentDynatrace`.
+### Check user actions
 
-## Step 7a — Manual SDK startup (only if `autoStart: false`)
+If the user asks how to check their user actions, give [Check user actions](references/user-actions.md#check-user-actions). Never show it otherwise.
 
-**Skip this step if `autoStart` is `true` or absent in `dynatrace.config.js` — the SDK starts automatically.**
+## Phase 8: Troubleshooting
 
-Check `dynatrace.config.js` for `autoStart: false` in the `react` block. If present, the SDK will not start on its own and no data will be collected until `Dynatrace.start()` is called explicitly.
-
-Native auto start must be disabled in the same file, and the native blocks must **not** carry `applicationId` / `beaconUrl` (on iOS, `npx instrumentDynatrace` fails if `DTXApplicationID` or `DTXBeaconURL` are present while `DTXAutoStart` is `false`):
-
-- **Android:** replace the `autoStart { ... }` block with `autoStart.enabled false` and keep every other setting the app needs (`userOptIn`, `sessionReplay.enabled true`, `agentBehavior.*`) — the Gradle plugin still applies them at build time.
-- **iOS:** the plugin's guidance is that `DTXAutoStart` = `false` is the only property for a manual startup; other iOS keys are not guaranteed to be used. Pass anything else (for example opt-in mode) at runtime through `ConfigurationBuilder`.
-
-```js
-module.exports = {
-  react: {
-    autoStart: false,
-    // ...
-  },
-  android: {
-    config: `
-      dynatrace {
-        configurations {
-          defaultConfig {
-            autoStart.enabled false
-            agentBehavior.startupLoadBalancing true
-            agentBehavior.startupWithGrailEnabled true
-            // keep userOptIn / sessionReplay.enabled here if they were set
-          }
-        }
-      }
-    `,
-  },
-  ios: {
-    config: `
-      <key>DTXAutoStart</key>
-      <false/>
-    `,
-  },
-};
-```
-
-Re-run `npx instrumentDynatrace` after changing these blocks.
-
-Add the startup call at the top level of the app entry file (for example `App.tsx` or `index.js`). Any logic that depends on the SDK being ready goes after the `await`:
-
-```ts
-import { Dynatrace, ConfigurationBuilder } from '@dynatrace/react-native-plugin';
-
-await Dynatrace.start(
-  new ConfigurationBuilder('<BEACON_URL>', '<APPLICATION_ID>').buildConfiguration()
-);
-// SDK is initialized — place any SDK-dependent logic here
-```
-
-Replace `<BEACON_URL>` and `<APPLICATION_ID>` with the values for the target app (from the console's `dynatrace.config.js` download or the user's credentials).
-
-**Important:** With manual startup, `beaconUrl` and `applicationId` come only from the `ConfigurationBuilder` call. If native auto start is *not* disabled as shown above, the runtime values are discarded and the config-file values are used. Other `react` options in `dynatrace.config.js` (for example `lifecycle`) remain the baseline for manual startup.
-
-**Opt-in mode with manual startup:** `ConfigurationBuilder` has its own `userOptIn` setting that is passed to the native agent on `start` and defaults to `false`. If User Opt-In mode is on (Step 1, or switched on for Session Replay in Step 9), add `.withUserOptIn(true)` before `.buildConfiguration()` so the runtime value matches the config, and still make the `applyUserPrivacyOptions(...)` call in Step 10.
-
-**Tradeoff:** Manual startup causes the SDK to miss the native application start event and any interactions that happen before `start()` is called. Use `autoStart: true` (the default) unless runtime credential injection is a hard requirement.
-
-## Step 8 — Enable navigation tracking
-
-Check `dynatrace.config.js` for the `react.navigation` block and check `package.json` for `@react-navigation/native`.
-
-If `@react-navigation/native` is present and `navigation.enabled` is not set to `true`, add it:
-
-```js
-module.exports = {
-  react: {
-    navigation: {
-      enabled: true,  // requires @react-navigation/native v5–v7
-    },
-    // ...
-  },
-  // ...
-};
-```
-
-Then re-run `npx instrumentDynatrace`.
-
-**What this does:** When enabled, the plugin hooks into React Navigation's `NavigationContainer` and detects route changes automatically. Each navigation event is reported to Dynatrace as a view change, with the current route represented as a URL-style path (e.g., `/Home`, `/Home/Details`). This populates the screen timeline in Dynatrace user sessions and associates all events with the currently active screen. This setting is enabled by default in the plugin's own config template.
-
-If `@react-navigation/native` is **not** present: inform the user that automatic view tracking requires `@react-navigation/native`. They can use `Dynatrace.startView("ScreenName")` for manual view tracking instead.
-
-## Step 9 — Session Replay (optional)
-
-Ask the user: **"Do you want to enable Session Replay?"** If they already said so, or `@dynatrace/react-native-session-replay` is already in `package.json`, treat it as yes. On no, continue to Step 10.
-
-Read `references/session-replay.md` for the Grail flags, plugin version check, package install, Android config flag, the `screenRecordOptedIn` requirement, masking, and console capability. Remember the answer — Step 10 needs it.
-
-**Session Replay requires `userOptIn: true` and `screenRecordOptedIn: true`** (omitted or `false` means no recording; never add `SessionReplay.configure(...)` — it is deprecated and has no effect, and an existing call must be removed, see `references/user-opt-in.md`). The Android Gradle plugin also fails the build if `sessionReplay.enabled true` is set without `userOptIn`. If the user chose Session Replay while `userOptIn` is `false`, `references/session-replay.md` (section 4) covers switching it on with the user's consent — Step 10 then becomes required.
-
-## Step 10 — Privacy options call (only if `userOptIn: true`)
-
-**Skip this step if `userOptIn` was not `true` after Steps 1, 2 and 9.**
-
-Read `references/user-opt-in.md` for the full guidance on `DataCollectionLevel`, `crashReportingOptedIn`, Session Replay consent, and placement options. Ask the user the questions defined there, then apply the call to the relevant file.
-
-## Step 11 — Post-setup summary
-
-Confirm to the user what is active:
-
-**Enabled by default** (when `userOptIn` is `false` or absent):
-
-- ✅ Crash reporting
-- ✅ User action tracking (Touchables, Buttons, Pressable, Switch)
-- ✅ Network monitoring
-- ✅ Error handler
-- ✅ Auto-start
-
-> When `userOptIn: true`, all data collection — including crash reporting — is gated on the `applyUserPrivacyOptions(...)` call.
-
-**Configured during this setup:**
-
-- Privacy mode: [userOptIn: true — consent call added / opt-out (SDK default)]
-- Navigation tracking: [react.navigation.enabled: true / manual via Dynatrace.startView()]
-- Session Replay: [package added, Android `sessionReplay.enabled true` set, console capability confirmed, masking level chosen, `screenRecordOptedIn: true` set in the privacy call, any existing `SessionReplay.configure(...)` removed / not enabled]
-
-## Step 12 — Verification
-
-Read `references/verification.md` and show the user the verification checklist. If no data appears after 5 minutes, work through the troubleshooting steps in that file.
-
-## Reference Files
-
-- `references/config-js.md` — Full `dynatrace.config.js` template with userOptIn, Session Replay and manual-startup conditional blocks
-- `references/user-opt-in.md` — `applyUserPrivacyOptions` guidance, `DataCollectionLevel` options, Session Replay consent, placement options
-- `references/session-replay.md` — Session Replay setup: Grail flags, plugin version, package, Android flag, `screenRecordOptedIn`, masking, console capability
-- `references/verification.md` — Post-setup verification checklist and troubleshooting
-
-## External References
-
-- [@dynatrace/react-native-plugin on npm](https://www.npmjs.com/package/@dynatrace/react-native-plugin) — package changelog, API docs, and latest version
-- [@dynatrace/react-native-session-replay on npm](https://www.npmjs.com/package/@dynatrace/react-native-session-replay) — Session Replay package, requirements, and changelog
-- [Dynatrace React Native Installation Docs](https://docs.dynatrace.com/docs/observe/digital-experience/new-rum-experience/mobile-frontends/react-native) — official setup guide
+If no data appears after 5 minutes, or Session Replay is missing in a session, work through [references/troubleshooting.md](references/troubleshooting.md).
